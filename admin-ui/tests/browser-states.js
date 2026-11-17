@@ -17,7 +17,7 @@ async page => {
    return json({id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时',findings:[],discarded:[]});
   });
   await page.setViewportSize({width:1440,height:1000});
-  await page.goto('http://127.0.0.1:5176');
+  await page.goto('http://127.0.0.1:5797');
   await page.getByRole('button',{name:/重\s*试/}).first().waitFor();
   assert(await page.getByRole('alert').count()===4,'各卡片错误未隔离');
   await page.screenshot({path:'output/playwright/errors.png',fullPage:true});

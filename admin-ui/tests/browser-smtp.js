@@ -24,7 +24,7 @@ async page => {
     throw new Error(path);
   });
   await page.setViewportSize({width:1440,height:1000});
-  await page.goto('http://127.0.0.1:5176');
+  await page.goto('http://127.0.0.1:5797');
   const email=page.getByRole('radio',{name:'邮件',exact:true});
   await email.waitFor();
   check(await email.isEnabled(),'首次配置 SMTP 时邮件选项必须可选');

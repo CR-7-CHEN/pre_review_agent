@@ -31,7 +31,7 @@ async page => {
     throw new Error(path);
   });
   await page.setViewportSize({width:1440,height:1000});
-  await page.goto('http://127.0.0.1:5176');
+  await page.goto('http://127.0.0.1:5797');
   await page.getByRole('heading',{name:'登录管理台'}).waitFor();
   await page.screenshot({path:'output/playwright/login.png',fullPage:true,animations:'disabled'});
   await page.getByLabel('用户名').fill('local-reviewer');

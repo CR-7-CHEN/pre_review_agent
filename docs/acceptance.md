@@ -11,7 +11,7 @@ mvn -B -ntp clean verify
 
 后端用合成 Git 仓库、临时数据卷和受控响应测试工具、安全边界、协议、模型错误及持久化。可单独运行 `mvn "-Dtest=QualityFixturesTest" test` 检查六条规则样本和干净对照。质量样本说明中给出的 6/6 是**人工响应回放的预期**，不是模型实测值。用[本地 CLI](../README.md#v0在合成样本上运行)得到相同输入的 JSON 输出。
 
-管理页使用原生 Node 测试校验 API/CSRF 行为与主题色对比度；提供可重放的浏览器脚本，在模拟接口下验证实际 UI。可在 `admin-ui` 启动 `npm run dev`（127.0.0.1:5176），另开终端创建 `output/playwright`，使用已安装的 Chrome 和 Playwright CLI：
+管理页使用原生 Node 测试校验 API/CSRF 行为与主题色对比度；提供可重放的浏览器脚本，在模拟接口下验证实际 UI。可在 `admin-ui` 启动 `npm run dev`（127.0.0.1:5797），开发 API 代理到 `127.0.0.1:9797`；另开终端创建 `output/playwright`，使用已安装的 Chrome 和 Playwright CLI：
 
 ```bash
 mkdir -p output/playwright
