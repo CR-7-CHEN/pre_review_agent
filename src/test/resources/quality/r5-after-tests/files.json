@@ -1,0 +1,16 @@
+[
+  {
+    "path": "src/main/java/demo/Discount.java",
+    "status": "added",
+    "patch": "@@ -0,0 +1,3 @@\n+class Discount {\n+    int percent(int quantity) { return quantity >= 100 ? 10 : 0; }\n+}",
+    "additions": 3,
+    "deletions": 0
+  },
+  {
+    "path": "src/test/java/demo/DiscountTest.java",
+    "status": "added",
+    "patch": "@@ -0,0 +1,6 @@\n+class DiscountTest {\n+    @Test void checksThreshold() {\n+        assertEquals(0, new Discount().percent(99));\n+        assertEquals(10, new Discount().percent(100));\n+    }\n+}",
+    "additions": 6,
+    "deletions": 0
+  }
+]

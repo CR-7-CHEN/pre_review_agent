@@ -1,0 +1,13 @@
+{
+  "lineFindings": [
+    {
+      "path": "src/main/java/demo/Sync.java",
+      "line": 3,
+      "severity": "P0",
+      "rule": "R2",
+      "evidence": "client.login(\"sync-prod\", \"nomad-saffron-0318\");",
+      "suggestion": "改为从部署环境注入凭据，并轮换当前凭据。"
+    }
+  ],
+  "prFindings": []
+}

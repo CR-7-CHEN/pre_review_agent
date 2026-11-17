@@ -1,0 +1,9 @@
+[
+  {
+    "path": "src/main/java/demo/Balance.java",
+    "status": "added",
+    "patch": "@@ -0,0 +1,6 @@\n+class Balance {\n+    int balance(Store store) {\n+        try { return store.fetch(); }\n+        catch (StoreFailure e) { return 0; }\n+    }\n+}",
+    "additions": 6,
+    "deletions": 0
+  }
+]

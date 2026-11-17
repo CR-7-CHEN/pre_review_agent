@@ -1,0 +1,6 @@
+{
+  "title": "移除旧的打印调用",
+  "body": "移除旧的打印调用",
+  "head": "feature",
+  "base": "main"
+}

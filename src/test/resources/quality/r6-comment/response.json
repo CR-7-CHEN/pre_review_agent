@@ -1,0 +1,13 @@
+{
+  "lineFindings": [
+    {
+      "path": "src/main/java/demo/Counter.java",
+      "line": 3,
+      "severity": "P2",
+      "rule": "R6",
+      "evidence": "// Increment count by one.",
+      "suggestion": "删除复述下一行代码的注释。"
+    }
+  ],
+  "prFindings": []
+}

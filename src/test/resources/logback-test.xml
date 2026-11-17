@@ -1,0 +1,1 @@
+<configuration><root level="WARN"><appender-ref ref="CONSOLE"/></root><appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender"><encoder><pattern>%level %logger{30} - %msg%n</pattern></encoder></appender><logger name="io.agentscope" level="OFF"/><logger name="reactor.core.publisher.Operators" level="OFF"/></configuration>

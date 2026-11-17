@@ -1,0 +1,13 @@
+{
+  "lineFindings": [
+    {
+      "path": "src/main/java/demo/Balance.java",
+      "line": 4,
+      "severity": "P1",
+      "rule": "R1",
+      "evidence": "catch (StoreFailure e) { return 0; }",
+      "suggestion": "读取失败时返回真实业务值 0，可能错误展示余额；向调用者传播读取错误。"
+    }
+  ],
+  "prFindings": []
+}

@@ -1,0 +1,14 @@
+{
+  "lineFindings": [],
+  "prFindings": [
+    {
+      "severity": "P1",
+      "rule": "R5",
+      "files": [
+        "src/main/java/demo/Discount.java"
+      ],
+      "reason": "新增数量折扣分支，但改动和现有文件中没有覆盖边界的测试。",
+      "suggestion": "增加数量 99 和 100 的边界测试。"
+    }
+  ]
+}

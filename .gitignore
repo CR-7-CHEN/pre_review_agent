@@ -1,0 +1,17 @@
+/target/
+/admin-ui/node_modules/
+/admin-ui/dist/
+/data/
+.env
+.env.*
+.idea/
+.vscode/
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+/admin-ui/test-results/
+/admin-ui/playwright-report/
+/admin-ui/output/
+/admin-ui/.playwright-cli/

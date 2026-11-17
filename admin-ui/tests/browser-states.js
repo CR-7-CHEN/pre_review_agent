@@ -1,0 +1,45 @@
+async page => {
+  await page.unroute('**/api/**');
+  let failed = true, detailFailed = false, empty = true;
+  const assert=(condition,label)=>{if(!condition)throw new Error(label)};
+  await page.route('**/api/**',async route=>{
+   const path=route.request().url().split('/').slice(3).join('/').replace(/^/, '/');
+   const json=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
+   if(path==='/api/auth/session')return json({username:'local-fixture'});
+   if(path==='/api/auth/csrf')return json({token:'local-fixture',headerName:'x-csrf-token'});
+   if(failed)return json({message:'读取失败，请重试'},500);
+   if(path==='/api/admin/model/test')return json({ok:false,message:'模型 ID 无效。'});
+   if(path==='/api/admin/model')return json({baseUrl:'https://example.invalid/v1',modelId:'sample',apiKeySuffix:'',configured:false});
+   if(path==='/api/admin/repositories')return json({repositories:[]});
+   if(path==='/api/admin/notification')return json({method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false},webhookConfigured:false,signingSecretConfigured:false});
+   if(path==='/api/admin/reviews')return json(empty?[]:[{id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时'}]);
+   if(detailFailed)return json({},404);
+   return json({id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时',findings:[],discarded:[]});
+  });
+  await page.setViewportSize({width:1440,height:1000});
+  await page.goto('http://127.0.0.1:5176');
+  await page.getByRole('button',{name:/重\s*试/}).first().waitFor();
+  assert(await page.getByRole('alert').count()===4,'各卡片错误未隔离');
+  await page.screenshot({path:'output/playwright/errors.png',fullPage:true});
+  failed=false;
+  for(let i=0;i<4;i++)await page.getByRole('button',{name:/重\s*试/}).first().click();
+  await page.getByText('暂无评审记录。收到符合条件的 PR 事件后，记录会出现在这里。').waitFor();
+  await page.screenshot({path:'output/playwright/empty.png',fullPage:true});
+  await page.getByRole('radio',{name:'邮件'}).check();
+  await page.getByLabel('收件邮箱').fill('sample@example.invalid');
+  assert(await page.getByRole('button',{name:'发送测试通知'}).isVisible(),'SMTP 配置表单未提供测试操作');
+  empty=false;await page.getByRole('button',{name:'刷新记录'}).click();
+  await page.getByText('模型请求超时',{exact:true}).waitFor();
+  await page.getByRole('button',{name:/example\/sample/}).click();
+  await page.getByText('本次没有已发布的意见。').waitFor();
+  await page.getByText('没有被丢弃的意见。').waitFor();
+  await page.keyboard.press('Escape');
+  detailFailed=true;
+  await page.getByRole('button',{name:/example\/sample/}).click();
+  await page.getByRole('button',{name:/重\s*试/}).waitFor();
+  detailFailed=false;
+  await page.getByRole('button',{name:/重\s*试/}).click();
+  await page.getByText('本次没有已发布的意见。').waitFor();
+  await page.keyboard.press('Escape');
+  return 'PASS 配置、通知、记录独立失败重试，空记录，SMTP 页面配置，失败记录，详情 404 重试';
+}

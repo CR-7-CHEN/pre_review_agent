@@ -1,0 +1,13 @@
+{
+  "lineFindings": [
+    {
+      "path": "src/main/java/demo/Retry.java",
+      "line": 5,
+      "severity": "P1",
+      "rule": "R1",
+      "evidence": "catch (StoreFailure e) { return 0; }",
+      "suggestion": "读取失败会被当作成功，请将失败返回给调用者。"
+    }
+  ],
+  "prFindings": []
+}

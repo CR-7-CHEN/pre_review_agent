@@ -1,0 +1,14 @@
+{
+  "lineFindings": [],
+  "prFindings": [
+    {
+      "severity": "P2",
+      "rule": "R3",
+      "files": [
+        "src/main/java/demo/Cleaner.java"
+      ],
+      "reason": "新增归档清除与金额显示没有关联。",
+      "suggestion": "将清除逻辑移出本次改动。"
+    }
+  ]
+}

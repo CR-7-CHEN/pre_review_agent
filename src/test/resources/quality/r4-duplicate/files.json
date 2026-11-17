@@ -1,0 +1,9 @@
+[
+  {
+    "path": "src/main/java/demo/Importer.java",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+class Importer {\n+    String canonical(String email) {\n+        return email.trim().toLowerCase(java.util.Locale.ROOT);\n+    }\n+}",
+    "additions": 5,
+    "deletions": 0
+  }
+]

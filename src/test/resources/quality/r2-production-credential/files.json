@@ -1,0 +1,9 @@
+[
+  {
+    "path": "src/main/java/demo/Sync.java",
+    "status": "added",
+    "patch": "@@ -0,0 +1,5 @@\n+class Sync {\n+    void connect(Client client) {\n+        client.login(\"sync-prod\", \"nomad-saffron-0318\");\n+    }\n+}",
+    "additions": 5,
+    "deletions": 0
+  }
+]

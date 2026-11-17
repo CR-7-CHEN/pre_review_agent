@@ -1,0 +1,31 @@
+# Place these server blocks in the host nginx http context. Replace the example
+# domain and certificate paths with those of the dedicated application host.
+server {
+    listen 80;
+    server_name review.example.org;
+    return 308 https://review.example.org$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name review.example.org;
+    ssl_certificate /etc/nginx/tls/review.example.org/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/review.example.org/privkey.pem;
+    client_max_body_size 2m;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Port 443;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header Connection "";
+    proxy_http_version 1.1;
+
+    location ~ ^/(?:$|index\.html$|login$|admin/?$|favicon\.svg$|health$|webhook/github$|assets/|api/(?:auth|admin)/) {
+        proxy_pass http://127.0.0.1:8080;
+    }
+    location / {
+        return 404;
+    }
+}

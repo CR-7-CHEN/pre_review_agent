@@ -1,0 +1,13 @@
+{
+  "lineFindings": [
+    {
+      "path": "src/main/java/demo/Importer.java",
+      "line": 3,
+      "severity": "P2",
+      "rule": "R4",
+      "evidence": "return email.trim().toLowerCase(java.util.Locale.ROOT);",
+      "suggestion": "Email.canonical 已经实现相同语义，直接复用。"
+    }
+  ],
+  "prFindings": []
+}

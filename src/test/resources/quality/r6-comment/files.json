@@ -1,0 +1,9 @@
+[
+  {
+    "path": "src/main/java/demo/Counter.java",
+    "status": "added",
+    "patch": "@@ -0,0 +1,6 @@\n+class Counter {\n+    int next(int count) {\n+        // Increment count by one.\n+        return count + 1;\n+    }\n+}",
+    "additions": 6,
+    "deletions": 0
+  }
+]
