@@ -34,8 +34,6 @@ async (page) => {
       return json({
         method: 'NONE',
         recipient: '',
-        webhookConfigured: false,
-        signingSecretConfigured: false,
         smtp: {
           host: '',
           port: 587,

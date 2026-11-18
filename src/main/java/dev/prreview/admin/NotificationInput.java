@@ -1,7 +1,9 @@
 package dev.prreview.admin;
-public record NotificationInput(String method,String webhookUrl,String signingSecret,String recipient,boolean clearSigningSecret,SmtpInput smtp) {
-    public NotificationInput(String method,String webhookUrl,String signingSecret,String recipient,boolean clearSigningSecret) {
-        this(method,webhookUrl,signingSecret,recipient,clearSigningSecret,null);
+
+@com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
+public record NotificationInput(String method,String recipient,SmtpInput smtp) {
+    public NotificationInput(String method,String recipient) {
+        this(method,recipient,null);
     }
     @Override public String toString() { return "NotificationInput[redacted]"; }
 }

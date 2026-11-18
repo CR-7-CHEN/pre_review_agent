@@ -41,17 +41,17 @@ class SmtpSettingsTest {
             return mail;
         });
         String text="完整建议和代码\n".repeat(14000);
-        service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","receiver@example.com",old),"评审完成",text);
+        service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"receiver@example.com",old),"评审完成",text);
         verifyNoInteractions(store);assertTrue(transports.size()>1);assertTrue(transports.stream().allMatch(old::equals));
         assertEquals(text,String.join("",texts));transports.clear();texts.clear();
-        service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","receiver@example.com"),"评审完成",text);
+        service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"receiver@example.com"),"评审完成",text);
         verify(store,times(1)).smtpSnapshot();assertTrue(transports.stream().allMatch(current::equals));assertEquals(text,String.join("",texts));
     }
     @Test void missingLegacyConfigurationFailsSafelyButNoneDoesNotReadSettings() {
         var store=mock(SettingsService.class);
         var service=new NotificationService(new ObjectMapper(),store);
-        service.send(new NotificationSettings(NotificationSettings.Method.NONE,"","",""),"subject","body");verifyNoInteractions(store);
-        var error=assertThrows(NotificationException.class,()->service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","a@example.com"),"subject","body"));
+        service.send(new NotificationSettings(NotificationSettings.Method.NONE,""),"subject","body");verifyNoInteractions(store);
+        var error=assertThrows(NotificationException.class,()->service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"a@example.com"),"subject","body"));
         assertEquals("邮件通知配置不完整",error.getMessage());
     }
     @Test void transportFailureDoesNotDiscloseCredentialsOrProviderDetails() {
@@ -61,7 +61,7 @@ class SmtpSettingsTest {
             doThrow(new IllegalStateException("details "+config.password()+" "+config.host())).when(mail).send(any(SimpleMailMessage.class));
             return mail;
         });
-        var error=assertThrows(NotificationException.class,()->service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","a@example.com",config),"subject","body"));
+        var error=assertThrows(NotificationException.class,()->service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"a@example.com",config),"subject","body"));
         assertEquals("邮件通知发送失败，请核对 SMTP 配置",error.getMessage());assertNull(error.getCause());
     }
     @Test void oldOutboxWithoutSmtpStillDeserializes() throws Exception {

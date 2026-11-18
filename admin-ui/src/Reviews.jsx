@@ -173,11 +173,10 @@ export default function Reviews({ api }) {
       width: 120,
       render: (s) => <State status={s} />,
     },
-    { title: '意见', dataIndex: 'findingCount', align: 'right', width: 65 },
+    { title: '意见', dataIndex: 'findingCount', width: 65 },
     {
       title: '耗时',
       dataIndex: 'durationMs',
-      align: 'right',
       width: 85,
       render: (v) => (v / 1000).toFixed(1) + 's',
     },
@@ -197,12 +196,11 @@ export default function Reviews({ api }) {
         </Button>
       ),
     },
-  ];
+  ].map((column) => ({ ...column, align: 'center' }));
   return (
     <Panel
       n="04"
       title="评审记录"
-      subtitle="查看每次评审的结果、意见与丢弃原因。"
       extra={
         <Button onClick={state.refresh} loading={state.loading}>
           刷新记录

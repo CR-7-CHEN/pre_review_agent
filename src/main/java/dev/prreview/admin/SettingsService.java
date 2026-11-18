@@ -29,11 +29,9 @@ public class SettingsService {
     }
     public SettingsService(Path directory,String key,JsonStore store) {
         this.file=directory.resolve("settings.json"); this.store=store; this.cipher=new SecretCipher(key);
-        try { this.stored=store.read(file,Stored.class).orElse(new Stored("","","","NONE","","","",null,List.of())); }
+        try { this.stored=store.read(file,Stored.class).orElse(new Stored("","","","NONE","",null,List.of())); }
         catch(IOException e) { throw new IllegalStateException("配置文件不可读取"); }
         cipher.decrypt(stored.apiKey,"model-key");
-        cipher.decrypt(stored.webhookUrl,"feishu-url");
-        cipher.decrypt(stored.signingSecret,"feishu-secret");
         if(stored.smtp!=null)cipher.decrypt(stored.smtp.password(),"smtp-password");
     }
     public synchronized ModelView modelView() {
@@ -60,16 +58,18 @@ public class SettingsService {
     public synchronized ModelView saveModel(ModelInput input) {
         ModelSettings model=resolveModel(input);
         persist(new Stored(model.baseUrl(),model.modelId(),cipher.encrypt(model.apiKey(),"model-key"),
-            stored.method,stored.webhookUrl,stored.signingSecret,stored.recipient,stored.smtp,stored.repositories));
+            stored.method,stored.recipient,stored.smtp,stored.repositories));
         return modelView();
     }
+    private NotificationSettings.Method method() {
+        return NotificationSettings.Method.from(stored.method);
+    }
     public synchronized NotificationView notificationView() {
-        return new NotificationView(NotificationSettings.Method.from(stored.method).name(),stored.recipient,!stored.webhookUrl.isBlank(),!stored.signingSecret.isBlank(),smtpView());
+        return new NotificationView(method().name(),stored.recipient,smtpView());
     }
     public synchronized NotificationSettings notificationSnapshot() {
-        var method=NotificationSettings.Method.from(stored.method);
-        return new NotificationSettings(method,cipher.decrypt(stored.webhookUrl,"feishu-url"),
-            cipher.decrypt(stored.signingSecret,"feishu-secret"),stored.recipient,method==NotificationSettings.Method.EMAIL?smtpSnapshot():null);
+        var method=method();
+        return new NotificationSettings(method,stored.recipient,method==NotificationSettings.Method.EMAIL?smtpSnapshot():null);
     }
     public synchronized SmtpSettings smtpSnapshot() {
         StoredSmtp smtp=stored.smtp;
@@ -82,30 +82,17 @@ public class SettingsService {
             new SmtpView(smtp.host(),smtp.port(),smtp.from(),smtp.username(),smtp.security(),!smtp.password().isEmpty(),true);
     }
     public synchronized NotificationSettings resolveNotification(NotificationInput input) {
-        if(input==null || !Set.of("FEISHU","EMAIL").contains(input.method()==null?"":input.method()))
-            throw invalid("请选择飞书机器人或邮件");
+        if(input==null || !Set.of("EMAIL").contains(input.method()==null?"":input.method()))
+            throw invalid("请选择邮件通知");
         var method=NotificationSettings.Method.valueOf(input.method());
-        String url=blank(input.webhookUrl())?cipher.decrypt(stored.webhookUrl,"feishu-url"):input.webhookUrl().trim();
-        String secret=input.clearSigningSecret()?"":blank(input.signingSecret())?cipher.decrypt(stored.signingSecret,"feishu-secret"):input.signingSecret().trim();
         String recipient=blank(input.recipient())?stored.recipient:input.recipient().trim();
-        if(method==NotificationSettings.Method.FEISHU) {
-            URI uri=uri(url);
-            if(!"https".equals(uri.getScheme()) || !"open.feishu.cn".equals(uri.getHost())
-                || uri.getPort()!=-1 || uri.getUserInfo()!=null || uri.getQuery()!=null || uri.getFragment()!=null
-                || !uri.getPath().matches("/open-apis/bot/v2/hook/[A-Za-z0-9_-]+")) throw invalid("请填写有效飞书机器人 HTTPS 地址");
-            if(secret.length()>4096 || secret.contains("\n") || secret.contains("\r")) throw invalid("签名密钥格式错误");
-        }
-        if(method==NotificationSettings.Method.EMAIL) {
-            mailbox(recipient,"收件邮箱格式错误");
-        }
-        SmtpSettings smtp=method==NotificationSettings.Method.EMAIL?resolveSmtp(input.smtp()):smtpSnapshot();
-        return new NotificationSettings(method,url,secret,recipient,smtp);
+        mailbox(recipient,"收件邮箱格式错误");
+        return new NotificationSettings(method,recipient,resolveSmtp(input.smtp()));
     }
     public synchronized NotificationView saveNotification(NotificationInput input) {
         var settings=resolveNotification(input);
         persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,settings.method().name(),
-            cipher.encrypt(settings.webhookUrl(),"feishu-url"),cipher.encrypt(settings.signingSecret(),"feishu-secret"),settings.recipient(),
-            settings.method()==NotificationSettings.Method.EMAIL?encryptedSmtp(settings.smtp()):stored.smtp,stored.repositories));
+            settings.recipient(),encryptedSmtp(settings.smtp()),stored.repositories));
         return notificationView();
     }
     public synchronized Set<String> repositories() {
@@ -125,8 +112,7 @@ public class SettingsService {
             names.add(name.toLowerCase(Locale.ROOT));
         }
         if(names.size()>MAX_REPOSITORIES)throw invalid("最多添加 "+MAX_REPOSITORIES+" 个仓库");
-        persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.webhookUrl,stored.signingSecret,
-            stored.recipient,stored.smtp,List.copyOf(names)));
+        persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,List.copyOf(names)));
         return repositoriesView();
     }
     private SmtpSettings resolveSmtp(SmtpInput input) {
@@ -169,9 +155,10 @@ public class SettingsService {
     private static URI uri(String value) { try { return URI.create(value); } catch(IllegalArgumentException e) { throw invalid("地址格式错误"); } }
     private static AdminException invalid(String message) { return new AdminException("INVALID_CONFIGURATION",message); }
     public record ModelView(String baseUrl,String modelId,String apiKeySuffix,boolean configured) {}
-    public record NotificationView(String method,String recipient,boolean webhookConfigured,boolean signingSecretConfigured,SmtpView smtp) {}
+    public record NotificationView(String method,String recipient,SmtpView smtp) {}
     public record SmtpView(String host,int port,String from,String username,String security,boolean passwordConfigured,boolean configured) {}
     public record StoredSmtp(String host,int port,String from,String username,String password,String security) {}
     public record RepositoriesView(List<String> repositories) {}
-    public record Stored(String baseUrl,String modelId,String apiKey,String method,String webhookUrl,String signingSecret,String recipient,StoredSmtp smtp,List<String> repositories) {}
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
+    public record Stored(String baseUrl,String modelId,String apiKey,String method,String recipient,StoredSmtp smtp,List<String> repositories) {}
 }

@@ -52,7 +52,6 @@ class RepositoriesTest {
         assertEquals(Set.of(), legacy.repositories());
         legacy.saveRepositories(input("owner/repo"));
         legacy.saveModel(new ModelInput("https://model.example/v1", "m1", "fixture-key"));
-        legacy.saveNotification(new NotificationInput("FEISHU", "https://open.feishu.cn/open-apis/bot/v2/hook/abc", "", null, false));
         var restarted = open();
         assertEquals(Set.of("owner/repo"), restarted.repositories());
         assertEquals("fixture-key", restarted.modelSnapshot().apiKey());

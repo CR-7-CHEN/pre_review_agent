@@ -31,8 +31,8 @@ class ReviewServiceTest {
         archive=new Archive(policy,mapper);
         when(settings.repositories()).thenReturn(Set.of("owner/repo"));
         when(settings.modelSnapshot()).thenReturn(new ModelSettings("https://fixture.invalid/v1","fixture","fixture"));
-        when(settings.notificationSnapshot()).thenReturn(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","test@example.invalid"));
-        service=new ReviewService(policy,platform,settings,new NotificationService((n,s,t)->messages.add(t),(n,s,t)->messages.add(t)),archive,
+        when(settings.notificationSnapshot()).thenReturn(new NotificationSettings(NotificationSettings.Method.EMAIL,"test@example.invalid"));
+        service=new ReviewService(policy,platform,settings,new NotificationService((n,s,t)->messages.add(t)),archive,
             (pull,base)->new ReviewSource(){
                 public Path root(){return dir;}
                 public String mergeBase(String b,String h){return b;}

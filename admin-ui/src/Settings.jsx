@@ -123,20 +123,13 @@ export function ModelForm({ api, initial }) {
 }
 export function NotificationForm({ api, initial }) {
   const [config, setConfig] = useState(initial),
-    [webhook, setWebhook] = useState(''),
-    [secret, setSecret] = useState(''),
-    [clear, setClear] = useState(false),
     [smtpPassword, setSmtpPassword] = useState(''),
     [clearPassword, setClearPassword] = useState(false);
   const op = useSettings(api, '/api/admin/notification', (r) => {
     setConfig(r);
-    setWebhook('');
-    setSecret('');
-    setClear(false);
     setSmtpPassword('');
     setClearPassword(false);
   });
-  const method = config.method;
   const smtp = config.smtp;
   const updateSmtp = (field, value) =>
     setConfig((current) => ({
@@ -148,109 +141,28 @@ export function NotificationForm({ api, initial }) {
       onSubmit={(e) => {
         const mode = actions(e);
         void op.run(mode, {
-          method,
-          ...(method === 'EMAIL'
-            ? {
-                recipient: (config.recipient || '').trim(),
-                smtp: {
-                  host: smtp.host.trim(),
-                  port: Number(smtp.port),
-                  from: smtp.from.trim(),
-                  username: smtp.username.trim(),
-                  security: smtp.security,
-                  password: smtpPassword,
-                  clearPassword,
-                },
-              }
-            : method === 'FEISHU'
-              ? {
-                  webhookUrl: webhook.trim(),
-                  signingSecret: secret,
-                  clearSigningSecret: clear,
-                }
-              : {}),
+          method: 'EMAIL',
+          recipient: (config.recipient || '').trim(),
+          smtp: {
+            host: smtp.host.trim(),
+            port: Number(smtp.port),
+            from: smtp.from.trim(),
+            username: smtp.username.trim(),
+            security: smtp.security,
+            password: smtpPassword,
+            clearPassword,
+          },
         });
       }}
       onChange={op.clear}
     >
-      <fieldset>
-        <legend>通知渠道</legend>
-        <Radio.Group
-          value={method}
-          onChange={(e) => setConfig({ ...config, method: e.target.value })}
-          className="channels"
-        >
-          <Radio value="FEISHU">飞书机器人</Radio>
-          <Radio value="EMAIL">邮件</Radio>
-        </Radio.Group>
-      </fieldset>
-      {method !== 'FEISHU' && method !== 'EMAIL' && (
+      {!smtp.configured && (
         <div className="channel-note">
-          <b>尚未配置通知</b>
-          <p>评审结果不会主动提醒你。请选择飞书机器人或邮件，填写后保存。</p>
+          <b>尚未配置发件服务</b>
+          <p>邮件通知现在发不出去。请填写下方的 SMTP 信息并保存。</p>
         </div>
       )}
-      {method === 'FEISHU' && (
-        <>
-          <Field
-            id="webhook"
-            label="机器人 Webhook 地址"
-            hint={
-              config.webhookConfigured
-                ? '已保存，留空保留原地址。'
-                : '地址保存后不再显示。'
-            }
-          >
-            <Input
-              id="webhook"
-              aria-describedby="webhook-hint"
-              type="password"
-              required={!config.webhookConfigured}
-              autoComplete="new-password"
-              value={webhook}
-              onChange={(e) => setWebhook(e.target.value)}
-              placeholder="输入飞书机器人地址"
-            />
-          </Field>
-          <Field
-            id="sign"
-            label="签名密钥（可选）"
-            hint={
-              config.signingSecretConfigured ? '已保存，留空保留原签名。' : null
-            }
-          >
-            <Input
-              id="sign"
-              type="password"
-              autoComplete="new-password"
-              disabled={clear}
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder="输入签名密钥"
-            />
-          </Field>
-          {config.signingSecretConfigured && (
-            <Checkbox
-              checked={clear}
-              onChange={(e) => {
-                setClear(e.target.checked);
-                if (e.target.checked) setSecret('');
-              }}
-            >
-              清除已保存的签名密钥
-            </Checkbox>
-          )}
-        </>
-      )}
-      {method === 'EMAIL' && (
-        <>
-          {!smtp.configured && (
-            <div className="channel-note">
-              <b>尚未配置发件服务</b>
-              <p>邮件通知现在发不出去。请填写下方的 SMTP 信息并保存。</p>
-            </div>
-          )}
-          <Field id="recipient" label="收件邮箱">
+      <Field id="recipient" label="收件邮箱">
             <Input
               type="email"
               id="recipient"
@@ -356,12 +268,9 @@ export function NotificationForm({ api, initial }) {
               </Checkbox>
             )}
           </fieldset>
-        </>
-      )}
       <Buttons
         busy={op.busy}
-        testText={method === 'FEISHU' || method === 'EMAIL' ? '发送测试通知' : null}
-        disabled={method !== 'FEISHU' && method !== 'EMAIL'}
+        testText="发送测试通知"
       />
       <Note value={op.note} />
     </form>

@@ -43,7 +43,6 @@ class SmtpConfigurationTest {
         settings.saveNotification(email("smtp.example.invalid",587,"user",password,"STARTTLS"));
         settings.saveModel(new ModelInput("https://model.example.invalid/v1","model","fixture-model-key"));
         assertThat(mapper.valueToTree(settings().notificationSnapshot()).path("smtp").path("password").asText()).isEqualTo(password);
-        settings.saveNotification(new NotificationInput("FEISHU","https://open.feishu.cn/open-apis/bot/v2/hook/fixture","","",false));
         assertThat(mapper.valueToTree(settings.notificationView()).path("smtp").path("host").asText()).isEqualTo("smtp.example.invalid");
         settings.saveNotification(email("smtp.example.invalid",587,"user","","STARTTLS"));
         assertThat(mapper.valueToTree(settings.notificationSnapshot()).path("smtp").path("password").asText()).isEqualTo(password);
@@ -71,11 +70,11 @@ class SmtpConfigurationTest {
     @Test void explicitPasswordClearRequiresDisablingAuthenticationAndSurvivesRestart()throws Exception {
         var settings=settings();
         settings.saveNotification(email("smtp.example.invalid",587,"user","old-pass","STARTTLS"));
-        var authenticatedClear=new NotificationInput("EMAIL","","","receiver@example.invalid",false,
+        var authenticatedClear=new NotificationInput("EMAIL","receiver@example.invalid",
             new SmtpInput("smtp.example.invalid",587,"sender@example.invalid","user","","STARTTLS",true));
         assertThatThrownBy(()->settings.saveNotification(authenticatedClear)).isInstanceOf(AdminException.class);
         assertThat(settings.smtpSnapshot().password()).isEqualTo("old-pass");
-        var clear=new NotificationInput("EMAIL","","","receiver@example.invalid",false,
+        var clear=new NotificationInput("EMAIL","receiver@example.invalid",
             new SmtpInput("smtp.example.invalid",587,"sender@example.invalid","","","STARTTLS",true));
         settings.saveNotification(clear);
         assertThat(settings().smtpSnapshot().username()).isEmpty();
@@ -85,7 +84,7 @@ class SmtpConfigurationTest {
     @Test void passwordReplacementPreservesExactValueAndCannotAlsoRequestClear()throws Exception {
         var settings=settings();
         settings.saveNotification(email("smtp.example.invalid",587,"user","old-pass","STARTTLS"));
-        var conflict=new NotificationInput("EMAIL","","","receiver@example.invalid",false,
+        var conflict=new NotificationInput("EMAIL","receiver@example.invalid",
             new SmtpInput("smtp.example.invalid",587,"sender@example.invalid","user","new-pass","STARTTLS",true));
         assertThatThrownBy(()->settings.saveNotification(conflict)).isInstanceOf(AdminException.class);
         String password="  exact-password-value  ";

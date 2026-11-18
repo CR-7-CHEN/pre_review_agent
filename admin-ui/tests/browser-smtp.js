@@ -3,7 +3,7 @@ async page => {
   await page.unroute('**/api/**');
   const submitted = [];
   const blank = {host:'', port:587, from:'', username:'', security:'STARTTLS', passwordConfigured:false, configured:false};
-  let stored = {method:'NONE',recipient:'',webhookConfigured:false,signingSecretConfigured:false,smtp:blank};
+  let stored = {method:'NONE',recipient:'',smtp:blank};
   await page.route('**/api/**', async route => {
     const req=route.request(), path=req.url().split('/api/').pop().split('?')[0], body=()=>req.postDataJSON();
     const json=data=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
@@ -25,11 +25,7 @@ async page => {
   });
   await page.setViewportSize({width:1440,height:1000});
   await page.goto('http://127.0.0.1:5797');
-  const email=page.getByRole('radio',{name:'邮件',exact:true});
-  await email.waitFor();
-  check(await email.isEnabled(),'首次配置 SMTP 时邮件选项必须可选');
-  await email.check();
-  const form=page.locator('form').filter({has:email});
+  const form=page.locator('form').filter({has:page.getByLabel('收件邮箱')});
   const input=name=>form.getByLabel(name,{exact:true});
   const port=input('端口'), secret=input('密码或授权码');
   await input('收件邮箱').fill('recipient@example.invalid');

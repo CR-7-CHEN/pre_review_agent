@@ -11,7 +11,7 @@ async page => {
    if(path==='/api/admin/model/test')return json({ok:false,message:'模型 ID 无效。'});
    if(path==='/api/admin/model')return json({baseUrl:'https://example.invalid/v1',modelId:'sample',apiKeySuffix:'',configured:false});
    if(path==='/api/admin/repositories')return json({repositories:[]});
-   if(path==='/api/admin/notification')return json({method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false},webhookConfigured:false,signingSecretConfigured:false});
+   if(path==='/api/admin/notification')return json({method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false}});
    if(path==='/api/admin/reviews')return json(empty?{items:[],total:0,page:1,size:10}:{items:[{id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时'}],total:1,page:1,size:10});
    if(detailFailed)return json({},404);
    return json({id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时',findings:[],discarded:[]});
@@ -25,7 +25,6 @@ async page => {
   for(let i=0;i<4;i++)await page.getByRole('button',{name:/重\s*试/}).first().click();
   await page.getByText('暂无评审记录。收到符合条件的 PR 事件后，记录会出现在这里。').waitFor();
   await page.screenshot({path:'output/playwright/empty.png',fullPage:true});
-  await page.getByRole('radio',{name:'邮件'}).check();
   await page.getByLabel('收件邮箱').fill('sample@example.invalid');
   assert(await page.getByRole('button',{name:'发送测试通知'}).isVisible(),'SMTP 配置表单未提供测试操作');
   empty=false;await page.getByRole('button',{name:'刷新记录'}).click();

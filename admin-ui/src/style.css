@@ -346,9 +346,9 @@ small.hint-success {
 .record-link.ant-btn {
   padding: 0;
   height: auto;
-  text-align: left;
+  text-align: center;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   flex-direction: column;
   white-space: normal;
   line-height: 1.6;
@@ -473,7 +473,7 @@ small.hint-success {
 .note-link.ant-btn {
   padding: 0;
   height: auto;
-  text-align: left;
+  text-align: center;
   white-space: normal;
   overflow-wrap: anywhere;
 }

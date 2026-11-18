@@ -134,30 +134,18 @@ function Workspace({ api, session, onLogout }) {
       <main className="workspace">
         <Note value={error ? { kind: 'error', text: error } : null} />
         <div className="settings-grid">
-          <Panel
-            n="01"
-            title="模型配置"
-            subtitle="选择评审使用的模型服务，修改后下次评审生效。"
-          >
+          <Panel n="01" title="模型配置">
             <Load state={model}>
               {(data) => <ModelForm api={api} initial={data} />}
             </Load>
           </Panel>
-          <Panel
-            n="02"
-            title="通知方式"
-            subtitle="评审完成或失败时，通过一个渠道接收消息。"
-          >
+          <Panel n="02" title="通知方式">
             <Load state={notification}>
               {(data) => <NotificationForm api={api} initial={data} />}
             </Load>
           </Panel>
           <div className="wide">
-            <Panel
-              n="03"
-              title="评审仓库"
-              subtitle="只评审这里列出的仓库，修改后立即生效。"
-            >
+            <Panel n="03" title="评审仓库">
               <Load state={repositories}>
                 {(data) => <RepositoryForm api={api} initial={data} />}
               </Load>

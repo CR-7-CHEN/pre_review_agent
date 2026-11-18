@@ -56,7 +56,7 @@ export function Panel({ n, title, subtitle, extra, children }) {
         </div>
         {extra}
       </div>
-      <p className="sub">{subtitle}</p>
+      {subtitle && <p className="sub">{subtitle}</p>}
       {children}
     </section>
   );

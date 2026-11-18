@@ -51,7 +51,7 @@ class SmtpTransportTest {
         try(var server=new SmtpServer(mode,true)) {
             String password=UUID.randomUUID().toString();
             var config=new SmtpSettings("localhost",server.port(),"sender@example.com","reviewer",password,mode);
-            try { service(true).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","receiver@example.com",config),"评审完成","完整修改建议\n第二条建议"); }
+            try { service(true).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"receiver@example.com",config),"评审完成","完整修改建议\n第二条建议"); }
             catch(NotificationException e) {throw new AssertionError(server.stage+": "+server.failure,e);}
             server.await();
             assertTrue(List.of("\0reviewer\0"+password,"reviewer\0reviewer\0"+password).contains(server.authentication));
@@ -67,21 +67,21 @@ class SmtpTransportTest {
     @Test void refusesPlaintextWhenServerDoesNotOfferStarttls() throws Exception {
         try(var server=new SmtpServer(SmtpSettings.Security.STARTTLS,false)) {
             var config=new SmtpSettings("localhost",server.port(),"sender@example.com","reviewer",UUID.randomUUID().toString(),SmtpSettings.Security.STARTTLS);
-            assertThrows(NotificationException.class,()->service(true).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","receiver@example.com",config),"subject","body"));
+            assertThrows(NotificationException.class,()->service(true).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"receiver@example.com",config),"subject","body"));
             server.await();assertNull(server.authentication);assertNull(server.message);
         }
     }
     @Test void refusesUntrustedCertificateAndNeverSendsCredentials() throws Exception {
         try(var server=new SmtpServer(SmtpSettings.Security.TLS,true)) {
             var config=new SmtpSettings("localhost",server.port(),"sender@example.com","reviewer",UUID.randomUUID().toString(),SmtpSettings.Security.TLS);
-            assertThrows(NotificationException.class,()->service(false).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","receiver@example.com",config),"subject","body"));
+            assertThrows(NotificationException.class,()->service(false).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"receiver@example.com",config),"subject","body"));
             server.await();assertNull(server.authentication);assertNull(server.message);
         }
     }
     @Test void refusesTrustedCertificateForWrongHostname() throws Exception {
         try(var server=new SmtpServer(SmtpSettings.Security.TLS,true)) {
             var config=new SmtpSettings("127.0.0.1",server.port(),"sender@example.com","reviewer",UUID.randomUUID().toString(),SmtpSettings.Security.TLS);
-            assertThrows(NotificationException.class,()->service(true).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"","","receiver@example.com",config),"subject","body"));
+            assertThrows(NotificationException.class,()->service(true).send(new NotificationSettings(NotificationSettings.Method.EMAIL,"receiver@example.com",config),"subject","body"));
             server.await();assertNull(server.authentication);assertNull(server.message);
         }
     }
