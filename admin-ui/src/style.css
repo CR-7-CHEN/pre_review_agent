@@ -195,6 +195,76 @@ header {
   font-size: 12px;
   line-height: 1.7;
 }
+.rules-panel {
+  margin-top: 24px;
+  margin-bottom: 30px;
+}
+.rules-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.rules-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(360px, 50dvh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.rules-list:focus-visible {
+  outline: 2px solid #86bfae;
+  outline-offset: 2px;
+}
+.rules-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #363c44;
+}
+.rules-list > li:last-child {
+  border-bottom: 0;
+}
+.rule-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rule-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.rules-panel form {
+  margin-top: 20px;
+}
+.rules-panel textarea,
+.rule-edit-modal textarea {
+  font-family: Consolas, "Microsoft YaHei UI", monospace;
+  line-height: 1.7;
+  resize: vertical;
+}
+.rule-edit-modal textarea {
+  max-height: 48dvh;
+}
+.rules-unsaved {
+  color: #d8b980;
+  font-size: 12px;
+}
+.rules-empty {
+  color: #a4adb3;
+  line-height: 1.8;
+  padding: 16px 0;
+}
+.rules-panel .panelhead > div {
+  flex-wrap: wrap;
+}
 .actions {
   display: flex;
   gap: 10px;
@@ -251,6 +321,9 @@ legend {
 .hint {
   font-size: 12px;
   margin-bottom: 19px;
+}
+small.hint-success {
+  color: #b5c98a;
 }
 .channel-note {
   border: 1px solid #3a424a;
@@ -336,23 +409,81 @@ legend {
   margin: 0;
   padding: 0;
 }
+.findings {
+  display: grid;
+  gap: 10px;
+}
 .finding {
-  padding: 17px 0;
-  border-bottom: 1px solid #465058;
+  padding: 14px 16px;
+  background: #20252a;
+  border: 1px solid #3a424a;
+  border-left: 3px solid #465058;
+  border-radius: 7px;
 }
-.finding:first-child {
-  padding-top: 0;
+.finding.P0 {
+  border-left-color: #e5a29b;
 }
-.finding > div {
+.finding.P1 {
+  border-left-color: #d8b980;
+}
+.finding.P2 {
+  border-left-color: #86bfae;
+}
+.finding-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
-.finding p {
-  margin-top: 10px;
+.finding .scope {
+  margin-left: auto;
+  font-size: 12px;
+  color: #a4adb3;
+}
+.finding .location {
+  margin-top: 8px;
+  font-family: Consolas, monospace;
+  color: #a4adb3;
+}
+.finding .problem {
+  margin-top: 6px;
   line-height: 1.8;
   overflow-wrap: anywhere;
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 26px 0 14px;
+}
+.section-head h3 {
+  margin: 0;
+}
+.severity-counts {
+  display: flex;
+  gap: 6px;
+}
+.empty-note {
+  padding: 14px 16px;
+  background: #20252a;
+  border-radius: 7px;
+}
+.note-link.ant-btn {
+  padding: 0;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.review-modal .ant-modal-body {
+  max-height: 72vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.review-modal .ant-modal-close {
+  color: #a4adb3;
 }
 .severity.ant-tag {
   margin: 0;
@@ -477,6 +608,9 @@ legend {
 }
 .ant-btn-link {
   color: #86bfae !important;
+}
+.ant-btn-link.ant-btn-dangerous {
+  color: #e5a29b !important;
 }
 .ant-input-disabled {
   color: #a4adb3 !important;

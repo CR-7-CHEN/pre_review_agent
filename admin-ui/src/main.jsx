@@ -6,6 +6,7 @@ import { createApi } from './api.js';
 import { tokens } from './theme.js';
 import { Brand, Field, Load, Note, Panel, useLoad } from './common.jsx';
 import { ModelForm, NotificationForm, RepositoryForm } from './Settings.jsx';
+import Rules from './Rules.jsx';
 import './style.css';
 const Reviews = lazy(() => import('./Reviews.jsx'));
 
@@ -44,7 +45,7 @@ function Login({ api, onLogin, notice }) {
           只读代码，用证据给出意见。
         </p>
         <div className="rule-line">
-          <span>六条规则</span>
+          <span>自定义评审规范</span>
           <i />
           <span>一个工作区</span>
         </div>
@@ -98,12 +99,14 @@ function Login({ api, onLogin, notice }) {
   );
 }
 function Workspace({ api, session, onLogout }) {
+  const [rulesDirty, setRulesDirty] = useState(false);
   const model = useLoad(api, '/api/admin/model'),
     notification = useLoad(api, '/api/admin/notification'),
     repositories = useLoad(api, '/api/admin/repositories');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(null);
   const logout = async () => {
+    if (rulesDirty && !window.confirm('评审规范有未保存草稿，退出将丢弃这些内容。确定退出？')) return;
     setBusy(true);
     setError(null);
     try {
@@ -161,6 +164,7 @@ function Workspace({ api, session, onLogout }) {
             </Panel>
           </div>
         </div>
+        <Rules api={api} onDirtyChange={setRulesDirty} />
         <Suspense fallback={<div className="load">正在加载评审记录…</div>}>
           <Reviews api={api} />
         </Suspense>

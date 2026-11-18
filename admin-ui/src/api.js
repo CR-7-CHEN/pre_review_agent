@@ -1,8 +1,13 @@
-export function createApi(fetcher = fetch, onExpired = () => {}) {
+export function createApi(
+  fetcher = fetch,
+  onExpired = () => {},
+  base = import.meta.env?.BASE_URL || '/',
+) {
+  const prefix = base.replace(/\/+$/, '');
   async function send(url, options = {}) {
     let response;
     try {
-      response = await fetcher(url, {
+      response = await fetcher(prefix + '/' + url.replace(/^\/+/, ''), {
         credentials: 'same-origin',
         cache: 'no-store',
         ...options,
@@ -39,6 +44,7 @@ export function createApi(fetcher = fetch, onExpired = () => {}) {
     get: send,
     put: (url, body) => write(url, 'PUT', body),
     post: (url, body) => write(url, 'POST', body),
+    delete: (url, body) => write(url, 'DELETE', body),
     login: (username, password) =>
       write('/api/auth/login', 'POST', { username, password }, true),
     logout: () => write('/api/auth/logout', 'POST', {}),

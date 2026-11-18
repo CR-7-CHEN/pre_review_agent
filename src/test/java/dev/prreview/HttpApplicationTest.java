@@ -58,7 +58,7 @@ class HttpApplicationTest {
         var records=client.send(HttpRequest.newBuilder(URI.create(origin+"/api/admin/reviews")).header("X-Forwarded-Proto","https")
             .header("Cookie",session).build(),HttpResponse.BodyHandlers.ofString());
         assertThat(records.statusCode()).isEqualTo(200);
-        assertThat(mapper.readTree(records.body()).isArray()).isTrue();
+        assertThat(mapper.readTree(records.body()).path("items").isArray()).isTrue();
         csrf=client.send(HttpRequest.newBuilder(URI.create(origin+"/api/auth/csrf")).header("X-Forwarded-Proto","https").header("Cookie",session).build(),HttpResponse.BodyHandlers.ofString());
         token=mapper.readTree(csrf.body());
         var logout=client.send(HttpRequest.newBuilder(URI.create(origin+"/api/auth/logout")).header("X-Forwarded-Proto","https")

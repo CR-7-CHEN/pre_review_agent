@@ -35,7 +35,9 @@ class ApplicationTest {
         mvc.perform(get("/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ok"));
         mvc.perform(get("/api/admin/model").secure(true)).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/admin/reviews").secure(true).with(user("fixture-admin").roles("ADMIN")))
-            .andExpect(status().isOk()).andExpect(content().json("[]"));
+            .andExpect(status().isOk()).andExpect(content().json("{\"items\":[],\"total\":0,\"page\":1,\"size\":10}"));
+        mvc.perform(get("/api/admin/reviews").param("size","51").secure(true).with(user("fixture-admin").roles("ADMIN")))
+            .andExpect(status().isBadRequest());
         mvc.perform(get("/index.html").secure(true)).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("root")));
         mvc.perform(get("/assets/missing.js").secure(true)).andExpect(status().isNotFound());
     }

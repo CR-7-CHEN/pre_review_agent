@@ -28,6 +28,11 @@ public final class ReviewCli {
             var selected=DiffSelection.select(all,40,4000);
             Path temporary=Files.createTempDirectory("pr-review-v0-");
             try {
+                RuleWorkspace.Snapshot ruleSnapshot=new RuleWorkspace(temporary).snapshot();
+                if(ruleSnapshot.ruleIds().isEmpty()){
+                    System.err.println("本地评审未执行：未配置评审规则。");
+                    return 1;
+                }
                 Path source=Files.isDirectory(directory.resolve("snippets"))?directory.resolve("snippets"):Files.createDirectory(temporary.resolve("source"));
                 ReviewTools tools=new ReviewTools(new SafeFiles(source,24000,50),info,selected.files(),selected.files(),all,24000);
                 AtomicInteger calls=new AtomicInteger();
@@ -37,9 +42,9 @@ public final class ReviewCli {
                     String url=required("V0_MODEL_BASE_URL"),model=required("V0_MODEL_ID"),key=required("V0_MODEL_API_KEY");
                     if(!url.startsWith("https://"))throw new IllegalArgumentException();
                     findings=new ModelReview(mapper).run(ModelReview.model(new ModelSettings(url,model,key)),tools,temporary,
-                        new RuleWorkspace(temporary).read(),"v0#1",List.of(),12,Duration.ofMinutes(8),calls,new InMemoryAgentStateStore());
+                        ruleSnapshot.prompt(),"v0#1",List.of(),12,Duration.ofMinutes(8),calls,new InMemoryAgentStateStore());
                 }
-                var filtered=new FindingFilter().filter(findings,selected.files(),all,Set.of(),0);
+                var filtered=new FindingFilter().filter(findings,selected.files(),all,Set.of(),0,ruleSnapshot.ruleIds());
                 Map<String,String> skipped=new LinkedHashMap<>(selected.skipped());skipped.putAll(tools.skipped());
                 System.out.println(mapper.writeValueAsString(Map.of("lineFindings",filtered.lines().stream().map(FindingFilter.AcceptedLine::finding).toList(),
                     "prFindings",filtered.prFindings(),"discarded",filtered.discarded(),"skipped",skipped,"modelCalls",calls.get(),

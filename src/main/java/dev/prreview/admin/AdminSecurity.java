@@ -46,7 +46,7 @@ public class AdminSecurity {
         http.authenticationManager(new ProviderManager(throttle))
             .addFilterBefore(new OncePerRequestFilter(){
                 @Override protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
-                    String path=req.getRequestURI();
+                    String path=requestPath(req);
                     if(!req.isSecure() && !path.equals("/health") && !path.equals("/webhook/github")) {
                         reply(mapper,res,426,ProbeResult.failure("HTTPS_REQUIRED","管理页仅允许 HTTPS")); return;
                     }
@@ -62,7 +62,8 @@ public class AdminSecurity {
             .csrf(csrf->csrf.ignoringRequestMatchers("/webhook/github"))
             .exceptionHandling(errors->errors
                 .authenticationEntryPoint((req,res,err)->{
-                    if(req.getRequestURI().equals("/admin") || req.getRequestURI().equals("/admin/")) { res.sendRedirect("/login"); return; }
+                    String path=requestPath(req);
+                    if(path.equals("/admin") || path.equals("/admin/")) { res.sendRedirect(req.getContextPath()+"/login"); return; }
                     reply(mapper,res,401,ProbeResult.failure("UNAUTHENTICATED","请先登录"));
                 })
                 .accessDeniedHandler((req,res,err)->reply(mapper,res,403,ProbeResult.failure("FORBIDDEN","请求未获授权或安全令牌已过期"))))
@@ -75,6 +76,9 @@ public class AdminSecurity {
             .logout(logout->logout.logoutUrl("/api/auth/logout").invalidateHttpSession(true).deleteCookies("JSESSIONID")
                 .logoutSuccessHandler((req,res,auth)->reply(mapper,res,200,Map.of("ok",true))));
         return http.build();
+    }
+    private static String requestPath(HttpServletRequest request) {
+        return request.getRequestURI().substring(request.getContextPath().length());
     }
     private static void reply(ObjectMapper mapper,HttpServletResponse response,int status,Object body) throws IOException {
         response.setStatus(status); response.setContentType("application/json"); response.setCharacterEncoding("UTF-8"); mapper.writeValue(response.getOutputStream(),body);

@@ -3,7 +3,7 @@ async page => {
   let failed = true, detailFailed = false, empty = true;
   const assert=(condition,label)=>{if(!condition)throw new Error(label)};
   await page.route('**/api/**',async route=>{
-   const path=route.request().url().split('/').slice(3).join('/').replace(/^/, '/');
+   const path=route.request().url().split('/').slice(3).join('/').split('?')[0].replace(/^/, '/');
    const json=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
    if(path==='/api/auth/session')return json({username:'local-fixture'});
    if(path==='/api/auth/csrf')return json({token:'local-fixture',headerName:'x-csrf-token'});
@@ -12,7 +12,7 @@ async page => {
    if(path==='/api/admin/model')return json({baseUrl:'https://example.invalid/v1',modelId:'sample',apiKeySuffix:'',configured:false});
    if(path==='/api/admin/repositories')return json({repositories:[]});
    if(path==='/api/admin/notification')return json({method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false},webhookConfigured:false,signingSecretConfigured:false});
-   if(path==='/api/admin/reviews')return json(empty?[]:[{id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时'}]);
+   if(path==='/api/admin/reviews')return json(empty?{items:[],total:0,page:1,size:10}:{items:[{id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时'}],total:1,page:1,size:10});
    if(detailFailed)return json({},404);
    return json({id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时',findings:[],discarded:[]});
   });
@@ -31,15 +31,18 @@ async page => {
   empty=false;await page.getByRole('button',{name:'刷新记录'}).click();
   await page.getByText('模型请求超时',{exact:true}).waitFor();
   await page.getByRole('button',{name:/example\/sample/}).click();
+  const details = page.getByRole('dialog',{name:'评审详情'});
   await page.getByText('本次没有已发布的意见。').waitFor();
   await page.getByText('没有被丢弃的意见。').waitFor();
-  await page.keyboard.press('Escape');
+  await details.getByRole('button',{name:'Close',exact:true}).press('Escape');
+  await details.waitFor({state:'hidden'});
   detailFailed=true;
   await page.getByRole('button',{name:/example\/sample/}).click();
   await page.getByRole('button',{name:/重\s*试/}).waitFor();
   detailFailed=false;
   await page.getByRole('button',{name:/重\s*试/}).click();
   await page.getByText('本次没有已发布的意见。').waitFor();
-  await page.keyboard.press('Escape');
+  await details.getByRole('button',{name:'Close',exact:true}).press('Escape');
+  await details.waitFor({state:'hidden'});
   return 'PASS 配置、通知、记录独立失败重试，空记录，SMTP 页面配置，失败记录，详情 404 重试';
 }

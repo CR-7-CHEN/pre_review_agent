@@ -1,6 +1,15 @@
-import React, { useState } from 'react';
-import { Button, Drawer, Empty, Table, Tag } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { Button, Empty, Modal, Table, Tag } from 'antd';
 import { Load, Panel, useLoad } from './common.jsx';
+import {
+  isLineLevel,
+  location,
+  noteText,
+  ruleLabel,
+  severityCounts,
+  sortFindings,
+} from './findings.js';
+const PAGE_SIZE = 10;
 const labels = { SUCCESS: '评审完成', FAILED: '评审失败', CANCELLED: '已取消' };
 const statusClass = {
   SUCCESS: 'success',
@@ -25,17 +34,14 @@ const time = (value) =>
   }).format(new Date(value));
 function Finding({ item }) {
   return (
-    <li className="finding">
-      <div>
+    <li className={'finding ' + item.severity}>
+      <div className="finding-head">
         <Tag className={'severity ' + item.severity}>{item.severity}</Tag>
-        <span className="rule">{item.rule}</span>
-        <span className="location">
-          {item.path
-            ? item.path + (item.line ? ':' + item.line : '')
-            : (item.files || []).join('、') || 'PR 整体'}
-        </span>
+        <span className="rule">{ruleLabel(item.rule)}</span>
+        <span className="scope">{isLineLevel(item) ? '行级' : 'PR 级'}</span>
       </div>
-      <p>{item.problem}</p>
+      <p className="location">{location(item)}</p>
+      <p className="problem">{item.problem}</p>
     </li>
   );
 }
@@ -43,75 +49,102 @@ function Details({ api, id }) {
   const state = useLoad(api, '/api/admin/reviews/' + encodeURIComponent(id));
   return (
     <Load state={state}>
-      {(r) => (
-        <>
-          <div className="detail-title">
-            <b>
-              {r.repository} #{r.number}
-            </b>
-            <State status={r.status} />
-          </div>
-          <p className="mono sub">{r.head}</p>
-          <dl className="detail-meta">
-            <div>
-              <dt>评审时间</dt>
-              <dd>{time(r.startedAt)}</dd>
+      {(r) => {
+        const findings = sortFindings(r.findings || []),
+          discarded = r.discarded || [];
+        return (
+          <>
+            <div className="detail-title">
+              <b>
+                {r.repository} #{r.number}
+              </b>
+              <State status={r.status} />
             </div>
-            <div>
-              <dt>耗时</dt>
-              <dd>{(r.durationMs / 1000).toFixed(1)} 秒</dd>
+            <p className="mono sub">{r.head}</p>
+            <dl className="detail-meta">
+              <div>
+                <dt>评审时间</dt>
+                <dd>{time(r.startedAt)}</dd>
+              </div>
+              <div>
+                <dt>耗时</dt>
+                <dd>{(r.durationMs / 1000).toFixed(1)} 秒</dd>
+              </div>
+              <div>
+                <dt>模型调用</dt>
+                <dd>{r.modelCalls} 次</dd>
+              </div>
+            </dl>
+            {r.failure && (
+              <div
+                className={
+                  'feedback ' + (r.status === 'SUCCESS' ? 'warning' : 'error')
+                }
+                role="alert"
+              >
+                {r.failure}
+              </div>
+            )}
+            <div className="section-head">
+              <h3>
+                评审意见 <span>{findings.length}</span>
+              </h3>
+              <div className="severity-counts">
+                {severityCounts(findings).map((c) => (
+                  <Tag key={c.severity} className={'severity ' + c.severity}>
+                    {c.severity} × {c.count}
+                  </Tag>
+                ))}
+              </div>
             </div>
-            <div>
-              <dt>模型调用</dt>
-              <dd>{r.modelCalls} 次</dd>
+            {findings.length ? (
+              <ol className="findings">
+                {findings.map((f, i) => (
+                  <Finding key={i} item={f} />
+                ))}
+              </ol>
+            ) : (
+              <p className="sub empty-note">
+                {r.status === 'SUCCESS'
+                  ? '未发现不符合项。'
+                  : '本次没有已发布的意见。'}
+              </p>
+            )}
+            <div className="section-head">
+              <h3>
+                被丢弃的意见 <span>{discarded.length}</span>
+              </h3>
             </div>
-          </dl>
-          {r.failure && (
-            <div
-              className={
-                'feedback ' + (r.status === 'SUCCESS' ? 'warning' : 'error')
-              }
-              role="alert"
-            >
-              {r.failure}
-            </div>
-          )}
-          <h3>
-            不符合项 <span>{r.findings.length}</span>
-          </h3>
-          {r.findings.length ? (
-            <ol className="findings">
-              {r.findings.map((f, i) => (
-                <Finding key={i} item={f} />
-              ))}
-            </ol>
-          ) : (
-            <p className="sub">
-              {r.status === 'SUCCESS'
-                ? '未发现不符合项'
-                : '本次没有已发布的意见。'}
-            </p>
-          )}
-          <h3>
-            被丢弃的意见 <span>{r.discarded.length}</span>
-          </h3>
-          {r.discarded.length ? (
-            <ul className="discarded">
-              {r.discarded.map((reason, i) => (
-                <li key={i}>{reason}</li>
-              ))}
-            </ul>
-          ) : (
-            <p className="sub">没有被丢弃的意见。</p>
-          )}
-        </>
-      )}
+            {discarded.length ? (
+              <ul className="discarded">
+                {discarded.map((reason, i) => (
+                  <li key={i}>{reason}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="sub empty-note">没有被丢弃的意见。</p>
+            )}
+          </>
+        );
+      }}
     </Load>
   );
 }
 export default function Reviews({ api }) {
-  const state = useLoad(api, '/api/admin/reviews'),
-    [selected, setSelected] = useState(null);
+  const [page, setPage] = useState(1),
+    [selected, setSelected] = useState(null),
+    [shown, setShown] = useState(null);
+  const state = useLoad(
+    api,
+    '/api/admin/reviews?page=' + page + '&size=' + PAGE_SIZE,
+  );
+  useEffect(() => {
+    const data = state.data;
+    if (!data) return;
+    if (data.items.length === 0 && data.total > 0 && page > 1)
+      setPage(Math.ceil(data.total / PAGE_SIZE));
+    else setShown(data);
+  }, [state.data, page]);
   const columns = [
     {
       title: '仓库 / PR',
@@ -151,9 +184,18 @@ export default function Reviews({ api }) {
     { title: '时间', dataIndex: 'startedAt', width: 125, render: time },
     {
       title: '失败原因 / 备注',
-      dataIndex: 'failure',
+      key: 'note',
       width: 180,
-      render: (v) => v || '无',
+      render: (_, r) => (
+        <Button
+          type="link"
+          danger={!!r.failure}
+          className="note-link"
+          onClick={() => setSelected(r.id)}
+        >
+          {noteText(r)}
+        </Button>
+      ),
     },
   ];
   return (
@@ -167,18 +209,22 @@ export default function Reviews({ api }) {
         </Button>
       }
     >
-      <Load state={state}>
-        {(rows) => (
+      <Load state={shown && !state.error ? { data: shown } : state}>
+        {(data) => (
           <Table
             rowKey="id"
-            dataSource={rows}
+            dataSource={data.items}
+            loading={!!state.loading}
             columns={columns}
             scroll={{ x: 923 }}
             size="middle"
             pagination={{
-              pageSize: 10,
+              current: page,
+              pageSize: PAGE_SIZE,
+              total: data.total,
               showSizeChanger: false,
               hideOnSinglePage: true,
+              onChange: setPage,
             }}
             locale={{
               emptyText: (
@@ -191,15 +237,18 @@ export default function Reviews({ api }) {
           />
         )}
       </Load>
-      <Drawer
+      <Modal
         title="评审详情"
-        width={580}
+        width={720}
         open={!!selected}
-        onClose={() => setSelected(null)}
+        onCancel={() => setSelected(null)}
+        footer={null}
         destroyOnHidden
+        centered
+        className="review-modal"
       >
         {selected && <Details api={api} id={selected} />}
-      </Drawer>
+      </Modal>
     </Panel>
   );
 }

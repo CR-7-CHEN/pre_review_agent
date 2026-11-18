@@ -48,8 +48,8 @@ class ModelReviewTest {
         var restarted=new EncryptedAgentStateStore(dir.resolve("state"),new SecretCipher(key),new JsonStore(mapper));
         assertThat(restarted.listSessionIds("reviewer")).contains(ModelReview.runtimeSession("owner/repo#3"));
         seen.clear();calls.set(0);
-        runner.run(model,tools,dir,"固定规则","owner/repo#3",List.of(),5,Duration.ofSeconds(8),calls,restarted);
-        assertThat(seen.toString()).contains("fixture-raw-credential");
+        runner.run(model,tools,dir,"本轮修改后的评审规范","owner/repo#3",List.of(),5,Duration.ofSeconds(8),calls,restarted);
+        assertThat(seen.toString()).contains("fixture-raw-credential","本轮修改后的评审规范").doesNotContain("固定规则");
         try(var paths=Files.walk(dir.resolve("state"))){
             for(Path path:paths.filter(Files::isRegularFile).toList())assertThat(Files.readString(path)).doesNotContain("fixture-raw-credential");
         }
@@ -63,6 +63,22 @@ class ModelReviewTest {
         };
         assertThatThrownBy(()->new ModelReview(new ObjectMapper()).run(model,tools,dir,"固定规则","owner/repo#3",List.of(),2,
             Duration.ofMillis(150),new AtomicInteger(),new io.agentscope.core.state.InMemoryAgentStateStore())).isInstanceOf(java.util.concurrent.TimeoutException.class);
+    }
+    @Test void dynamicPromptDoesNotReintroduceDeletedBuiltinIdsThroughExamples()throws Exception {
+        var tools=new ReviewTools(new SafeFiles(dir,4000,10),Map.of(),List.of(),List.of(),4000);
+        var seen=new ArrayList<String>();
+        Model model=new Model(){
+            public String getModelName(){return "fixture";}
+            public Flux<ChatResponse> stream(List<Msg> msgs,List<ToolSchema> schema,GenerateOptions opts){
+                msgs.forEach(m->seen.add(m.getTextContent()));
+                return Flux.just(ChatResponse.builder().id("dynamic-rules").content(List.<ContentBlock>of(
+                    TextBlock.builder().text("{\"lineFindings\":[],\"prFindings\":[]}").build())).build());
+            }
+        };
+        new ModelReview(new ObjectMapper()).run(model,tools,dir,"本次有效规则编号：R7\n只检查自定义约束","owner/repo#7",List.of(),3,
+            Duration.ofSeconds(5),new AtomicInteger(),new io.agentscope.core.state.InMemoryAgentStateStore());
+        String prompt=String.join("\n",seen);
+        assertThat(prompt).contains("本次有效规则编号：R7","只检查自定义约束").doesNotContain("\"rule\":\"R1\"","\"rule\":\"R5\"");
     }
     private dev.prreview.finding.Findings reply(String text)throws Exception {
         var code=Files.createDirectories(dir.resolve("code"));

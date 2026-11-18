@@ -14,6 +14,10 @@ public final class FindingFilter {
     private static final Set<String> PR_RULES=Set.of("R3","R5","R6");
 
     public FilterResult filter(Findings input,List<ChangedFile> reviewDiff,List<ChangedFile> fullDiff,Set<String> publishedKeys,int commentLimit) {
+        return filter(input,reviewDiff,fullDiff,publishedKeys,commentLimit,RULES);
+    }
+    public FilterResult filter(Findings input,List<ChangedFile> reviewDiff,List<ChangedFile> fullDiff,Set<String> publishedKeys,int commentLimit,Set<String> activeRules) {
+        activeRules=Set.copyOf(activeRules);
         if(commentLimit<0) throw new IllegalArgumentException("评论上限不可为负");
         List<AcceptedLine> lines=new ArrayList<>();
         List<PrFinding> prs=new ArrayList<>();
@@ -26,7 +30,7 @@ public final class FindingFilter {
         for(ChangedFile f:fullDiff) if(SafeFiles.validPath(f.path())) {
             fullPaths.add(f.path());
             if(!SafeFiles.sensitive(f.path()) && !SafeFiles.excluded(f.path())) currentFiles.put(f.path(),f);
-            if(!"removed".equals(f.status()) && !"deleted".equals(f.status()) && SafeFiles.sensitive(f.path())) {
+            if(activeRules.contains("R2") && !"removed".equals(f.status()) && !"deleted".equals(f.status()) && SafeFiles.sensitive(f.path())) {
                 prs.add(new PrFinding("P0","R2",List.of(f.path()),"提交了疑似密钥文件","移除敏感文件，并根据实际暴露情况轮换凭据"));
             }
         }
@@ -38,7 +42,7 @@ public final class FindingFilter {
         }
         List<String> secrets=sensitiveFragments(input);
         for(LineFinding f:input.lineFindings()) {
-            if(!valid(f)) { discarded.add("行级意见格式无效"); continue; }
+            if(!valid(f,activeRules)) { discarded.add("行级意见格式或规则无效"); continue; }
             if(!scrub(f.path(),secrets).equals(f.path())) { discarded.add("行级定位含敏感信息"); continue; }
             NavigableMap<Integer,String> code=allowed.get(f.path());
             if(code==null || !code.containsKey(f.line())) { discarded.add("行级意见不在本次 Diff 内"); continue; }
@@ -57,7 +61,7 @@ public final class FindingFilter {
         }
         Set<String> prSeen=new HashSet<>();
         for(PrFinding f:input.prFindings()) {
-            if(!valid(f) || !fullPaths.containsAll(f.files()) || f.files().stream().anyMatch(p->!p.equals(scrub(p,secrets)))) { discarded.add("PR 级意见规则、文件或格式无效"); continue; }
+            if(!valid(f,activeRules) || !fullPaths.containsAll(f.files()) || f.files().stream().anyMatch(p->!p.equals(scrub(p,secrets)))) { discarded.add("PR 级意见规则、文件或格式无效"); continue; }
             var safe=new PrFinding(f.severity(),f.rule(),List.copyOf(f.files()),scrub(f.reason(),secrets),scrub(f.suggestion(),secrets));
             String key=hash(safe.toString());
             if(prSeen.add(key)) prs.add(safe);
@@ -67,13 +71,14 @@ public final class FindingFilter {
     }
 
     private static boolean text(String s) { return s!=null && !s.isBlank() && s.length()<=32000; }
-    private static boolean valid(LineFinding f) {
+    private static boolean valid(LineFinding f,Set<String> activeRules) {
         return f!=null && SafeFiles.validPath(f.path()) && f.line()>0 && f.line()<Integer.MAX_VALUE-3 && f.severity()!=null &&
-                SEVERITIES.contains(f.severity()) && f.rule()!=null && RULES.contains(f.rule()) && !"R5".equals(f.rule()) &&
+                SEVERITIES.contains(f.severity()) && f.rule()!=null && activeRules.contains(f.rule()) && !"R5".equals(f.rule()) &&
                 text(f.evidence()) && text(f.suggestion());
     }
-    private static boolean valid(PrFinding f) {
-        return f!=null && f.severity()!=null && SEVERITIES.contains(f.severity()) && f.rule()!=null && PR_RULES.contains(f.rule()) &&
+    private static boolean valid(PrFinding f,Set<String> activeRules) {
+        return f!=null && f.severity()!=null && SEVERITIES.contains(f.severity()) && f.rule()!=null && activeRules.contains(f.rule()) &&
+                (!RULES.contains(f.rule()) || PR_RULES.contains(f.rule())) &&
                 f.files()!=null && !f.files().isEmpty() && f.files().stream().allMatch(SafeFiles::validPath) && text(f.reason()) && text(f.suggestion());
     }
 

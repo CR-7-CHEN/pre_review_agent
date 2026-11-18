@@ -98,6 +98,7 @@ export function ModelForm({ api, initial }) {
       <Field
         id="api-key"
         label="API Key"
+        hintSuccess={model.configured}
         hint={
           model.configured
             ? '已保存 · 尾号 ' + model.apiKeySuffix + '。留空保留原密钥。'
@@ -325,6 +326,7 @@ export function NotificationForm({ api, initial }) {
             <Field
               id="smtp-password"
               label="密码或授权码"
+              hintSuccess={smtp.passwordConfigured}
               hint={
                 smtp.passwordConfigured
                   ? '已设置。留空保留原密码或授权码。'

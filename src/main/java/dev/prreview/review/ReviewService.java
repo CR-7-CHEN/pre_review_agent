@@ -25,13 +25,16 @@ public class ReviewService {
     @FunctionalInterface public interface Engine {
         Findings review(ModelSettings model,ReviewTools tools,String session,Object previous,Duration timeout,AtomicInteger calls)throws Exception;
     }
+    @FunctionalInterface private interface SnapshotEngine {
+        Findings review(RuleWorkspace.Snapshot rules,ModelSettings model,ReviewTools tools,String session,Object previous,Duration timeout,AtomicInteger calls)throws Exception;
+    }
     private final Policy policy;
     private final PlatformClient platform;
     private final SettingsService settings;
     private final NotificationService notifications;
     private final Archive archive;
     private final SourceFactory sources;
-    private final Engine engine;
+    private final SnapshotEngine engine;
     private final RuleWorkspace rules;
     private final AgentStateStore agentState;
     private final OutcomeLedger ledger;
@@ -40,20 +43,22 @@ public class ReviewService {
     });
     @Autowired
     public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
-                         Archive archive,ObjectMapper mapper,Environment env)throws Exception {
+                         Archive archive,ObjectMapper mapper,Environment env,RuleWorkspace rules)throws Exception {
         this.policy=policy;this.platform=platform;this.settings=settings;this.notifications=notifications;this.archive=archive;
         sources=(pull,base)->new RepoCheckout(policy,pull,base,policy.githubToken);
-        rules=new RuleWorkspace(policy.data);
+        this.rules=rules;
         var cipher=new SecretCipher(env.getProperty("APP_MASTER_KEY"));
         agentState=new EncryptedAgentStateStore(policy.data.resolve("agent-state"),cipher,new JsonStore(mapper));
         ledger=new OutcomeLedger(policy.data,cipher,new JsonStore(mapper),archive,notifications,mapper);
-        engine=(model,tools,session,previous,timeout,calls)->new ModelReview(mapper).run(
-            ModelReview.model(model),tools,policy.data,rules.read(),session,previous,policy.rounds,timeout,calls,agentState);
+        engine=(snapshot,model,tools,session,previous,timeout,calls)->new ModelReview(mapper).run(
+            ModelReview.model(model),tools,policy.data,snapshot.prompt(),session,previous,policy.rounds,timeout,calls,agentState);
     }
     public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
                          Archive archive,SourceFactory sources,Engine engine)throws Exception {
         this.policy=policy;this.platform=platform;this.settings=settings;this.notifications=notifications;
-        this.archive=archive;this.sources=sources;this.engine=engine;rules=new RuleWorkspace(policy.data);agentState=null;
+        this.archive=archive;this.sources=sources;
+        this.engine=(snapshot,model,tools,session,previous,timeout,calls)->engine.review(model,tools,session,previous,timeout,calls);
+        rules=new RuleWorkspace(policy.data);agentState=null;
         byte[] key=new byte[32];new java.security.SecureRandom().nextBytes(key);var mapper=new ObjectMapper();
         ledger=new OutcomeLedger(policy.data,new SecretCipher(Base64.getEncoder().encodeToString(key)),new JsonStore(mapper),archive,notifications,mapper);
     }
@@ -79,6 +84,8 @@ public class ReviewService {
             pull=info.pull();
             session=archive.load(pull);
             if(pull.head().equals(session.head))throw new Cancelled();
+            RuleWorkspace.Snapshot ruleSnapshot=rules.snapshot();
+            if(ruleSnapshot.ruleIds().isEmpty())throw new NoRules();
             Map<String,Long> remote=platform.comments(pull);
             session.summaryId=remote.get("summary");
             Set<String> published=new HashSet<>(session.published.keySet());published.addAll(remote.keySet());
@@ -101,11 +108,11 @@ public class ReviewService {
                 ReviewTools tools=new ReviewTools(new SafeFiles(source.root(),policy.chars,policy.grepLimit),
                     info.toolData(),selectedDelta.files(),selectedFull.files(),all,policy.chars);
                 check(active,expired);
-                Findings output=engine.review(model,tools,pull.key(),
+                Findings output=engine.review(ruleSnapshot,model,tools,pull.key(),
                     Map.of("lastReviewedHead",session.head==null?"":session.head,"published",session.published.values(),"previousPr",session.previousPr),
                     Duration.ofMillis(Math.max(1,policy.seconds*1000L-Duration.between(start,Instant.now()).toMillis())),calls);
                 check(active,expired);
-                result=new FindingFilter().filter(output,selectedDelta.files(),all,published,policy.comments);
+                result=new FindingFilter().filter(output,selectedDelta.files(),all,published,policy.comments,ruleSnapshot.ruleIds());
                 discarded.addAll(result.discarded());skipped.putAll(tools.skipped());
             }
             for(var accepted:result.lines()) {
@@ -160,6 +167,7 @@ public class ReviewService {
         if(expired.get()||Thread.currentThread().isInterrupted())throw new IllegalStateException("评审超时或停止");
     }
     private static String safeFailure(Exception e,boolean expired,boolean interrupted) {
+        if(e instanceof NoRules)return "未配置评审规则";
         if(expired||interrupted||e instanceof TimeoutException)return "评审超时或服务正在停止";
         if(e instanceof GitHubClient.PlatformException)return e.getMessage();
         if(e instanceof AdminException)return "模型尚未配置或配置不可用";
@@ -206,4 +214,5 @@ public class ReviewService {
         return text.toString();
     }
     private static class Cancelled extends RuntimeException {}
+    private static class NoRules extends RuntimeException {}
 }

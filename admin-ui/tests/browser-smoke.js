@@ -7,7 +7,7 @@ async page => {
   const record = {id:'local-sample',repository:'example/review-sample',number:12,head:'123456789abcd',status:'SUCCESS',startedAt:'2026-11-16T12:01:00Z',durationMs:2100,modelCalls:2,findingCount:1,failure:null};
   await page.unroute('**/api/**');
   await page.route('**/api/**', async route => {
-    const path=route.request().url().split('/').slice(3).join('/').replace(/^/, '/');
+    const path=route.request().url().split('/').slice(3).join('/').split('?')[0].replace(/^/, '/');
     const json=async(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
     if(path==='/api/auth/csrf')return json({token:'local-fixture',headerName:'x-csrf-token'});
     if(route.request().method()!=='GET')assert((await route.request().allHeaders())['x-csrf-token']==='local-fixture','CSRF 未发送');
@@ -26,7 +26,7 @@ async page => {
       return json(channel);
     }
     if(path==='/api/admin/repositories')return json({repositories:['example/review-sample']});
-    if(path==='/api/admin/reviews')return json([record]);
+    if(path==='/api/admin/reviews')return json({items:[record],total:1,page:1,size:10});
     if(path==='/api/admin/reviews/local-sample')return json({...record,findings:[{rule:'R5',severity:'P1',files:['src/sample.js'],problem:'分支缺少回归测试。'}],discarded:['证据与行号不匹配']});
     throw new Error(path);
   });
@@ -37,7 +37,9 @@ async page => {
   await page.getByLabel('用户名').fill('local-reviewer');
   await page.getByLabel('密码',{exact:true}).fill('local-fixture');
   await page.getByRole('button',{name:/登\s*录/}).click();
-  await page.getByText('example/review-sample').waitFor();
+  const recordButton = page.getByRole('button',{name:/example\/review-sample/});
+  const details = page.getByRole('dialog',{name:'评审详情'});
+  await recordButton.waitFor();
   await page.screenshot({path:'output/playwright/desktop.png',fullPage:true,animations:'disabled'});
   assert(await page.getByRole('radio',{name:'邮件'}).isEnabled(),'SMTP 首次配置不可选');
   await page.getByRole('button',{name:'测试连通'}).click();
@@ -49,18 +51,23 @@ async page => {
   await page.getByLabel('机器人 Webhook 地址').fill('https://example.invalid/local-fixture');
   await page.getByRole('button',{name:'发送测试通知'}).click();
   await page.getByText('测试通知已发送。').waitFor(); assert(notices===1,'测试通知未发送');
-  await page.getByRole('button',{name:'保存设置'}).last().click();
+  await page.getByRole('region',{name:'通知方式'}).getByRole('button',{name:'保存设置'}).click();
   await page.getByText('已保存，留空保留原地址。').waitFor();
   assert((await page.getByLabel('机器人 Webhook 地址').inputValue())==='','飞书地址保存后回显');
   assert(await page.getByRole('radio',{name:/GitHub/}).count()===0,'仍显示 GitHub 通知选项');
   await page.getByRole('radio',{name:'飞书机器人'}).evaluate(el=>el.blur());
   await page.setViewportSize({width:375,height:812}); await checkNoOverflow('工作区横向溢出');
   await page.screenshot({path:'output/playwright/mobile.png',fullPage:true,animations:'disabled'});
-  await page.getByRole('button',{name:/example\/review-sample/}).click();
+  await recordButton.click();
   await page.getByText('证据与行号不匹配').waitFor();await page.getByText('分支缺少回归测试。').waitFor();
   await checkNoOverflow('窄屏详情溢出');
   await page.screenshot({path:'output/playwright/detail-mobile.png',animations:'disabled'});
-  await page.keyboard.press('Escape');
+  await details.getByRole('button',{name:'Close',exact:true}).press('Escape');
+  await details.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'1 条意见'}).click();
+  await page.getByText('分支缺少回归测试。').waitFor();
+  await details.getByRole('button',{name:'Close',exact:true}).press('Escape');
+  await details.waitFor({state:'hidden'});
   await page.getByRole('button',{name:/退\s*出/}).click();
   await page.getByRole('heading',{name:'登录管理台'}).waitFor();
   assert(!(await page.locator('.workspace').count()),'退出后工作区仍显示');

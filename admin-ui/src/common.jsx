@@ -61,12 +61,16 @@ export function Panel({ n, title, subtitle, extra, children }) {
     </section>
   );
 }
-export function Field({ id, label, hint, children }) {
+export function Field({ id, label, hint, hintSuccess, children }) {
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
       {children}
-      {hint && <small id={id + '-hint'}>{hint}</small>}
+      {hint && (
+        <small id={id + '-hint'} className={hintSuccess ? 'hint-success' : undefined}>
+          {hint}
+        </small>
+      )}
     </div>
   );
 }

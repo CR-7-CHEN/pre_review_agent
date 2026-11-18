@@ -5,11 +5,11 @@ async page => {
   const blank = {host:'', port:587, from:'', username:'', security:'STARTTLS', passwordConfigured:false, configured:false};
   let stored = {method:'NONE',recipient:'',webhookConfigured:false,signingSecretConfigured:false,smtp:blank};
   await page.route('**/api/**', async route => {
-    const req=route.request(), path=req.url().split('/api/').pop(), body=()=>req.postDataJSON();
+    const req=route.request(), path=req.url().split('/api/').pop().split('?')[0], body=()=>req.postDataJSON();
     const json=data=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
     if(path==='auth/session')return json({username:'fixture'});
     if(path==='auth/csrf')return json({token:'fixture',headerName:'X-CSRF-TOKEN'});
-    if(path==='admin/reviews')return json([]);
+    if(path==='admin/reviews')return json({items:[],total:0,page:1,size:10});
     if(path==='admin/repositories')return json({repositories:[]});
     if(path==='admin/model')return json({baseUrl:'',modelId:'',apiKeySuffix:'',configured:false});
     if(path==='admin/notification/test'){submitted.push({mode:'test',...body()});return json({ok:false,code:'SMTP_FAILURE',message:'测试服务器拒绝连接。'});}
