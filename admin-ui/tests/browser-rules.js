@@ -44,6 +44,7 @@ async (page) => {
           configured: false,
         },
       });
+    if (path === 'admin/github') return json({tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
     if (path === 'admin/repositories') return json({ repositories: [] });
     if (path === 'admin/reviews')
       return json({ items: [], total: 0, page: 1, size: 10 });

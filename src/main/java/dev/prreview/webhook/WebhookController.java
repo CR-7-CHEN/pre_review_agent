@@ -22,8 +22,10 @@ public class WebhookController {
     public ResponseEntity<Map<String,String>> receive(HttpServletRequest request)throws Exception {
         byte[] body=request.getInputStream().readNBytes(2*1024*1024+1);
         if(body.length>2*1024*1024)return response(413,"too_large");
+        String secret=settings.webhookSecret();
+        if(secret.isBlank())return response(503,"not_configured");
         String signature=request.getHeader("X-Hub-Signature-256");
-        if(!verified(body,signature))return response(401,"invalid_signature");
+        if(!verified(body,signature,secret))return response(401,"invalid_signature");
         if(!"pull_request".equals(request.getHeader("X-GitHub-Event")))return response(200,"ignored");
         String delivery=request.getHeader("X-GitHub-Delivery");
         if(delivery==null||!delivery.matches("[A-Za-z0-9-]{1,128}"))return response(400,"invalid_delivery");
@@ -44,9 +46,9 @@ public class WebhookController {
         queue.enqueue(delivery,pull,closed);
         return response(202,"accepted");
     }
-    private boolean verified(byte[] body,String value)throws Exception {
+    private boolean verified(byte[] body,String value,String secret)throws Exception {
         if(value==null||!value.matches("sha256=[a-fA-F0-9]{64}"))return false;
-        var mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(policy.webhookSecret.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
+        var mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
         return MessageDigest.isEqual(mac.doFinal(body),HexFormat.of().parseHex(value.substring(7)));
     }
     private ResponseEntity<Map<String,String>> response(int status,String value){return ResponseEntity.status(status).body(Map.of("status",value));}

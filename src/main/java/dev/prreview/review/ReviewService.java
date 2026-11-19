@@ -45,7 +45,7 @@ public class ReviewService {
     public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
                          Archive archive,ObjectMapper mapper,Environment env,RuleWorkspace rules)throws Exception {
         this.policy=policy;this.platform=platform;this.settings=settings;this.notifications=notifications;this.archive=archive;
-        sources=(pull,base)->new RepoCheckout(policy,pull,base,policy.githubToken);
+        sources=(pull,base)->new RepoCheckout(policy,pull,base,settings.githubToken());
         this.rules=rules;
         var cipher=new SecretCipher(env.getProperty("APP_MASTER_KEY"));
         agentState=new EncryptedAgentStateStore(policy.data.resolve("agent-state"),cipher,new JsonStore(mapper));

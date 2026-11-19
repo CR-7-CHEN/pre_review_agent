@@ -10,7 +10,7 @@
 
 ## 持久化与启动
 
-目标目录保留 `releases/`、`data/`、`runtime/`、`nginx/` 和 `backups/`。`data/` 属于容器用户 10001。启动密钥保存在仅 root 可读的 `runtime/app.env`，目录权限 700、文件权限 600。该文件包含 `PR_REVIEW_IMAGE`、`APP_ADMIN_USERNAME`、`APP_ADMIN_PASSWORD`、`APP_MASTER_KEY`、`GITHUB_TOKEN` 和 `GITHUB_WEBHOOK_SECRET`；不要加入代码仓库或输出到日志。
+目标目录保留 `releases/`、`data/`、`runtime/`、`nginx/` 和 `backups/`。`data/` 属于容器用户 10001。启动密钥保存在仅 root 可读的 `runtime/app.env`，目录权限 700、文件权限 600。该文件包含 `PR_REVIEW_IMAGE`、`APP_ADMIN_USERNAME`、`APP_ADMIN_PASSWORD`、`APP_MASTER_KEY`，以及可选的 `GITHUB_TOKEN`、`GITHUB_WEBHOOK_SECRET`（仅作旧部署回退，令牌和 Secret 现在在管理页填写）；不要加入代码仓库或输出到日志。
 
 迁移已经加密的 `settings.json` 时，必须同时保留原 `APP_MASTER_KEY`；无需复制本地排队任务、会话或历史评审数据。
 

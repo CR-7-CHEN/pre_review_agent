@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Checkbox, Input, Radio } from 'antd';
 import { Field, Note } from './common.jsx';
+import { randomSecret } from './github.js';
 
 function useSettings(api, path, saved) {
   const [busy, setBusy] = useState(''),
@@ -55,6 +56,86 @@ function Buttons({ busy, testText, disabled = false }) {
         </Button>
       )}
     </div>
+  );
+}
+export function GithubForm({ api, initial }) {
+  const [config, setConfig] = useState(initial),
+    [token, setToken] = useState(''),
+    [secret, setSecret] = useState(''),
+    [reveal, setReveal] = useState(false);
+  const op = useSettings(api, '/api/admin/github', (r) => {
+    setConfig(r);
+    setToken('');
+    setSecret('');
+    setReveal(false);
+  });
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void op.run('save', { token: token.trim(), webhookSecret: secret.trim() });
+      }}
+      onChange={op.clear}
+    >
+      <Field
+        id="github-token"
+        label="GitHub 令牌"
+        hintSuccess={config.tokenConfigured}
+        hint={
+          config.tokenConfigured
+            ? '已保存' + (config.tokenSuffix ? ' · 尾号 ' + config.tokenSuffix : '') + '。留空保留原令牌。'
+            : '你自己的 Fine-grained 令牌，需能访问要评审的仓库（Contents 只读、Pull requests 读写）。保存后不再显示。'
+        }
+      >
+        <Input
+          id="github-token"
+          aria-describedby="github-token-hint"
+          type="password"
+          required={!config.tokenConfigured}
+          autoComplete="new-password"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          placeholder={config.tokenConfigured ? '输入新令牌以替换' : '输入 GitHub 令牌'}
+        />
+      </Field>
+      <Field
+        id="webhook-secret"
+        label="Webhook Secret"
+        hintSuccess={config.secretConfigured}
+        hint={
+          config.secretConfigured
+            ? '已保存。留空保留原 Secret；更换后要同步改 GitHub webhook 里的 Secret。'
+            : '自己定一串 8 位以上的随机字符，GitHub webhook 里填同样的值。保存后不再显示，可点“随机生成”并先复制。'
+        }
+      >
+        <Input
+          id="webhook-secret"
+          aria-describedby="webhook-secret-hint"
+          type={reveal ? 'text' : 'password'}
+          required={!config.secretConfigured}
+          autoComplete="new-password"
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+          placeholder={config.secretConfigured ? '输入新 Secret 以替换' : '输入 Webhook Secret'}
+          addonAfter={
+            <Button
+              type="link"
+              size="small"
+              htmlType="button"
+              onClick={() => {
+                setSecret(randomSecret((bytes) => crypto.getRandomValues(bytes)));
+                setReveal(true);
+                op.clear();
+              }}
+            >
+              随机生成
+            </Button>
+          }
+        />
+      </Field>
+      <Buttons busy={op.busy} />
+      <Note value={op.note} />
+    </form>
   );
 }
 export function ModelForm({ api, initial }) {

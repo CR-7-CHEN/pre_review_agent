@@ -192,7 +192,7 @@ export default function Reviews({ api }) {
   ].map((column) => ({ ...column, align: 'center' }));
   return (
     <Panel
-      n="04"
+      n="05"
       title="评审记录"
       extra={
         <Button onClick={state.refresh} loading={state.loading}>

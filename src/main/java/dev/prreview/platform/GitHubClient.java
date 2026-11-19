@@ -17,14 +17,23 @@ public class GitHubClient implements PlatformClient {
     private static final Pattern SUMMARY=Pattern.compile("^<!-- pr-review-agent:(summary) -->");
     private static final Pattern INLINE=Pattern.compile("^<!-- pr-review-agent:([a-f0-9]{64}) -->");
     private final ObjectMapper mapper;
-    private final String token;
+    private final java.util.function.Supplier<String> tokens;
     private final URI apiRoot;
-    private volatile String login;
+    private volatile Identity identity;
+    private record Identity(String token,String login) {
+        @Override public String toString(){return "Identity[redacted]";}
+    }
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NEVER).build();
     @org.springframework.beans.factory.annotation.Autowired
-    public GitHubClient(ObjectMapper mapper,Policy policy){this(mapper,policy.githubToken,URI.create("https://api.github.com/"));}
-    GitHubClient(ObjectMapper mapper,String token,URI apiRoot){this.mapper=mapper;this.token=token;this.apiRoot=apiRoot;}
-    private HttpResponse<byte[]> send(String method,String path,Object body) throws Exception {
+    public GitHubClient(ObjectMapper mapper,dev.prreview.admin.SettingsService settings){this(mapper,(java.util.function.Supplier<String>)settings::githubToken,URI.create("https://api.github.com/"));}
+    GitHubClient(ObjectMapper mapper,String token,URI apiRoot){this(mapper,(java.util.function.Supplier<String>)()->token,apiRoot);}
+    GitHubClient(ObjectMapper mapper,java.util.function.Supplier<String> tokens,URI apiRoot){this.mapper=mapper;this.tokens=tokens;this.apiRoot=apiRoot;}
+    private String token() {
+        String token=tokens.get();
+        if(token==null||token.isBlank())throw new PlatformException("尚未配置 GitHub 令牌，请在管理页填写");
+        return token;
+    }
+    private HttpResponse<byte[]> send(String token,String method,String path,Object body) throws Exception {
         HttpRequest.Builder b=HttpRequest.newBuilder(apiRoot.resolve(path))
             .timeout(Duration.ofSeconds(30)).header("Authorization","Bearer "+token)
             .header("Accept","application/vnd.github+json").header("X-GitHub-Api-Version","2022-11-28");
@@ -32,9 +41,9 @@ public class GitHubClient implements PlatformClient {
         if(body!=null)b.header("Content-Type","application/json");
         return BoundedHttp.send(http,b.build(),4*1024*1024);
     }
-    private JsonNode request(String method,String path,Object body) throws Exception {return call(method,"repos/"+path,body);}
-    private JsonNode call(String method,String path,Object body) throws Exception {
-        var response=send(method,path,body);
+    private JsonNode request(String token,String method,String path,Object body) throws Exception {return call(token,method,"repos/"+path,body);}
+    private JsonNode call(String token,String method,String path,Object body) throws Exception {
+        var response=send(token,method,path,body);
         if(response.statusCode()<200||response.statusCode()>=300)throw new PlatformException(response.statusCode());
         try {
             var json=mapper.readTree(response.body());
@@ -42,15 +51,16 @@ public class GitHubClient implements PlatformClient {
             return json;
         } catch(com.fasterxml.jackson.core.JsonProcessingException e) {throw new PlatformException(502);}
     }
-    private String login()throws Exception {
-        String known=login;
-        if(known!=null)return known;
-        String name=call("GET","user",null).path("login").asText("");
+    private String login(String token)throws Exception {
+        Identity known=identity;
+        if(known!=null&&token.equals(known.token()))return known.login();
+        String name=call(token,"GET","user",null).path("login").asText("");
         if(!name.matches("[A-Za-z0-9-]{1,39}"))throw new PlatformException(502);
-        return login=name;
+        identity=new Identity(token,name);
+        return name;
     }
     public Info info(Pull p)throws Exception {
-        JsonNode n=request("GET",p.repository()+"/pulls/"+p.number(),null);
+        JsonNode n=request(token(),"GET",p.repository()+"/pulls/"+p.number(),null);
         String head=n.path("head").path("sha").asText(), base=n.path("base").path("sha").asText();
         if(!base.matches("[a-f0-9]{40}"))throw new PlatformException(502);
         return new Info(new Pull(p.repository(),p.number(),head),base,n.path("title").asText(""),n.path("body").asText(""),
@@ -59,18 +69,19 @@ public class GitHubClient implements PlatformClient {
             !n.path("head").path("repo").path("full_name").asText().equalsIgnoreCase(p.repository()));
     }
     public Map<String,Long> comments(Pull p)throws Exception {
-        Map<String,Long> found=scan(p.repository()+"/pulls/"+p.number()+"/comments",INLINE);
-        found.putAll(scan(p.repository()+"/issues/"+p.number()+"/comments",SUMMARY));
+        String token=token();
+        Map<String,Long> found=scan(token,p.repository()+"/pulls/"+p.number()+"/comments",INLINE);
+        found.putAll(scan(token,p.repository()+"/issues/"+p.number()+"/comments",SUMMARY));
         return found;
     }
     private static long positiveId(JsonNode response) {
         long id=response.path("id").asLong();if(id<=0)throw new PlatformException(502);return id;
     }
-    private Map<String,Long> scan(String endpoint,Pattern pattern)throws Exception {
-        String self=login();
+    private Map<String,Long> scan(String token,String endpoint,Pattern pattern)throws Exception {
+        String self=login(token);
         Map<String,Long> found=new HashMap<>();
         for(int page=1;;page++) {
-            JsonNode items=request("GET",endpoint+"?per_page="+PAGE_SIZE+"&page="+page,null);
+            JsonNode items=request(token,"GET",endpoint+"?per_page="+PAGE_SIZE+"&page="+page,null);
             if(!items.isArray())throw new PlatformException(502);
             for(JsonNode item:items) {
                 JsonNode user=item.path("user");
@@ -82,30 +93,33 @@ public class GitHubClient implements PlatformClient {
         }
     }
     public long publishLine(Pull p,LineFinding f,String key)throws Exception {
+        String token=token();
         String body="<!-- pr-review-agent:"+key+" -->\n**["+f.severity()+"]["+f.rule()+"]** "+f.suggestion()+"\n\n证据：\n\n"+f.evidence();
         String endpoint=p.repository()+"/pulls/"+p.number()+"/reviews";
-        JsonNode result=request("POST",endpoint,
+        JsonNode result=request(token,"POST",endpoint,
             Map.of("commit_id",p.head(),"event","COMMENT","body","自动评审","comments",List.of(
                 Map.of("path",f.path(),"line",f.line(),"side","RIGHT","body",body))));
-        Long id=scan(endpoint+"/"+positiveId(result)+"/comments",INLINE).get(key);
+        Long id=scan(token,endpoint+"/"+positiveId(result)+"/comments",INLINE).get(key);
         if(id==null)throw new PlatformException(502);
         return id;
     }
     public long summary(Pull p,Long id,String text)throws Exception {
+        String token=token();
         String body="<!-- pr-review-agent:summary -->\n"+text;
         var payload=Map.of("body",body);
         String endpoint=p.repository()+"/issues/"+p.number()+"/comments";
         if(id!=null) {
-            try {return positiveId(request("PATCH",p.repository()+"/issues/comments/"+id,payload));}
+            try {return positiveId(request(token,"PATCH",p.repository()+"/issues/comments/"+id,payload));}
             catch(PlatformException e) {if(e.status!=404)throw e;}
-            Long replacement=scan(endpoint,SUMMARY).get("summary");
-            if(replacement!=null)return positiveId(request("PATCH",p.repository()+"/issues/comments/"+replacement,payload));
+            Long replacement=scan(token,endpoint,SUMMARY).get("summary");
+            if(replacement!=null)return positiveId(request(token,"PATCH",p.repository()+"/issues/comments/"+replacement,payload));
         }
-        return positiveId(request("POST",endpoint,payload));
+        return positiveId(request(token,"POST",endpoint,payload));
     }
     public static class PlatformException extends RuntimeException {
         private final int status;
         public PlatformException(int status){super(describe(status)+"（HTTP "+status+"）");this.status=status;}
+        public PlatformException(String message){super(message);this.status=0;}
         private static String describe(int status) {
             return switch(status) {
                 case 401->"GitHub 令牌无效或已过期";

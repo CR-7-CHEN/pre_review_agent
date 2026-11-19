@@ -10,6 +10,7 @@ async page => {
    if(failed)return json({message:'读取失败，请重试'},500);
    if(path==='/api/admin/model/test')return json({ok:false,message:'模型 ID 无效。'});
    if(path==='/api/admin/model')return json({baseUrl:'https://example.invalid/v1',modelId:'sample',apiKeySuffix:'',configured:false});
+   if(path==='/api/admin/github')return json({tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
    if(path==='/api/admin/repositories')return json({repositories:[]});
    if(path==='/api/admin/notification')return json({method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false}});
    if(path==='/api/admin/reviews')return json(empty?{items:[],total:0,page:1,size:10}:{items:[{id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时'}],total:1,page:1,size:10});

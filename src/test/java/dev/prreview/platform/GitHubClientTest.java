@@ -45,6 +45,44 @@ class GitHubClientTest {
     Map<String,Object> comment(int id,String login,String marker) {
         return Map.of("id",id,"user",Map.of("id",7,"login",login,"type","User"),"body","<!-- pr-review-agent:"+marker+" -->\nissue");
     }
+    @Test void tokenChangesOnThePageApplyToTheNextRequestAndTheCachedLoginFollowsTheToken() throws Exception {
+        var token=new java.util.concurrent.atomic.AtomicReference<>("first-token");
+        var live=new GitHubClient(mapper,(java.util.function.Supplier<String>)token::get,URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/"));
+        step("GET","/user",200,Map.of("login","first-user"));
+        step("GET",ROOT+"pulls/3/comments?per_page=100&page=1",200,List.of());
+        step("GET",ROOT+"issues/3/comments?per_page=100&page=1",200,List.of());
+        live.comments(pull);
+        token.set("second-token");
+        step("GET","/user",200,Map.of("login","second-user"));
+        step("GET",ROOT+"pulls/3/comments?per_page=100&page=1",200,List.of(comment(5,"second-user",key)));
+        step("GET",ROOT+"issues/3/comments?per_page=100&page=1",200,List.of());
+        assertEquals(Map.of(key,5L),live.comments(pull));
+        assertEquals("Bearer first-token",calls.get(0).auth());
+        assertEquals("Bearer second-token",calls.get(calls.size()-1).auth());
+        assertEquals(2,calls.stream().filter(c->"/user".equals(c.path())).count());
+    }
+    @Test void aStartedCommentPublicationKeepsItsCredentialsAcrossRotation() throws Exception {
+        var requests=new java.util.concurrent.atomic.AtomicInteger();
+        var live=new GitHubClient(mapper,()->requests.getAndIncrement()==0?"first-token":"second-token",
+            URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/"));
+        step("POST",ROOT+"pulls/3/reviews",200,Map.of("id",101));
+        step("GET","/user",200,Map.of("login","first-user"));
+        step("GET",ROOT+"pulls/3/reviews/101/comments?per_page=100&page=1",200,List.of(comment(201,"first-user",key)));
+        assertEquals(201,live.publishLine(pull,new LineFinding("A.java",4,"P1","R1","evidence","建议"),key));
+        assertEquals(List.of("Bearer first-token","Bearer first-token","Bearer first-token"),
+            calls.stream().map(Call::auth).toList());
+        step("GET","/user",200,Map.of("login","second-user"));
+        step("GET",ROOT+"pulls/3/comments?per_page=100&page=1",200,List.of(comment(202,"second-user",key)));
+        step("GET",ROOT+"issues/3/comments?per_page=100&page=1",200,List.of());
+        assertEquals(Map.of(key,202L),live.comments(pull));
+        assertTrue(calls.subList(3,calls.size()).stream().allMatch(c->"Bearer second-token".equals(c.auth())));
+    }
+    @Test void missingTokenFailsWithAClearMessageAndNeverCallsGithub() {
+        var none=new GitHubClient(mapper,(java.util.function.Supplier<String>)()->"",URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/"));
+        var error=assertThrows(GitHubClient.PlatformException.class,()->none.info(pull));
+        assertTrue(error.getMessage().contains("尚未配置 GitHub 令牌"),error.getMessage());
+        assertTrue(calls.isEmpty());
+    }
     @Test void everySeverityCreatesCommentReviewAndReturnsActualInlineCommentId() throws Exception {
         for(int n=0;n<3;n++){
             String level="P"+n;

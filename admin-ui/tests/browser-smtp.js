@@ -10,6 +10,7 @@ async page => {
     if(path==='auth/session')return json({username:'fixture'});
     if(path==='auth/csrf')return json({token:'fixture',headerName:'X-CSRF-TOKEN'});
     if(path==='admin/reviews')return json({items:[],total:0,page:1,size:10});
+    if(path==='admin/github')return json({tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
     if(path==='admin/repositories')return json({repositories:[]});
     if(path==='admin/model')return json({baseUrl:'',modelId:'',apiKeySuffix:'',configured:false});
     if(path==='admin/notification/test'){submitted.push({mode:'test',...body()});return json({ok:false,code:'SMTP_FAILURE',message:'测试服务器拒绝连接。'});}

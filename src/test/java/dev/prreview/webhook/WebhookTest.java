@@ -24,10 +24,10 @@ class WebhookTest {
     MockMvc mvc;
     String secret="unit-test-webhook-fixture";
     @BeforeEach void setup() {
-        Policy policy=new Policy(new MockEnvironment().withProperty("GITHUB_TOKEN","fixture")
-            .withProperty("GITHUB_WEBHOOK_SECRET",secret));
+        Policy policy=new Policy(new MockEnvironment());
         settings=new SettingsService(dir,Base64.getEncoder().encodeToString(new byte[32]),new JsonStore(new ObjectMapper()));
         settings.saveRepositories(new RepositoriesInput(List.of("owner/repo")));
+        settings.saveGithub(new GithubInput("fixture-token-value",secret));
         mvc=MockMvcBuilders.standaloneSetup(new WebhookController(policy,settings,queue,new ObjectMapper())).build();
     }
     String body(String repo,String action,boolean draft,boolean fork) {
@@ -67,6 +67,31 @@ class WebhookTest {
         settings.saveRepositories(new RepositoriesInput(List.of()));
         postEvent(body("owner/repo","opened",false,false),"pull_request",200);
         verify(queue,times(1)).enqueue(anyString(),any(),anyBoolean());
+    }
+    @Test void secretChangedOnThePageAppliesWithoutRestart()throws Exception {
+        String oldSecret=secret;
+        settings.saveGithub(new GithubInput("","new-page-secret-value"));
+        String text=body("owner/repo","opened",false,false);
+        mvc.perform(post("/webhook/github").header("X-Hub-Signature-256",sign(oldSecret,text)).header("X-GitHub-Delivery","d-old")
+            .header("X-GitHub-Event","pull_request").content(text)).andExpect(status().isUnauthorized());
+        verifyNoInteractions(queue);
+        mvc.perform(post("/webhook/github").header("X-Hub-Signature-256",sign("new-page-secret-value",text)).header("X-GitHub-Delivery","d-new")
+            .header("X-GitHub-Event","pull_request").content(text)).andExpect(status().isAccepted());
+        verify(queue).enqueue(eq("d-new"),any(),eq(false));
+    }
+    @Test void noSecretConfiguredRejectsEverythingAsNotConfigured()throws Exception {
+        var empty=new SettingsService(java.nio.file.Files.createTempDirectory("webhook-empty"),Base64.getEncoder().encodeToString(new byte[32]),new JsonStore(new ObjectMapper()));
+        var bare=MockMvcBuilders.standaloneSetup(new WebhookController(new Policy(new MockEnvironment()),empty,queue,new ObjectMapper())).build();
+        String text=body("owner/repo","opened",false,false);
+        bare.perform(post("/webhook/github").header("X-Hub-Signature-256",sign("none",text)).header("X-GitHub-Delivery","d-1")
+            .header("X-GitHub-Event","pull_request").content(text)).andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.status").value("not_configured"));
+        verifyNoInteractions(queue);
+    }
+    private static String sign(String key,String text)throws Exception {
+        Mac mac=Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
+        return "sha256="+HexFormat.of().formatHex(mac.doFinal(text.getBytes(StandardCharsets.UTF_8)));
     }
     @Test void closeCancelsEvenWhenDraft()throws Exception {
         postEvent(body("owner/repo","closed",true,false),"pull_request",202);

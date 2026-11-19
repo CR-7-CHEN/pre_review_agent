@@ -10,8 +10,7 @@
 
 | 变量 | 内容 |
 | --- | --- |
-| `GITHUB_TOKEN` | GitHub 细粒度个人访问令牌（见第 4 节创建）。缺失时服务拒绝启动。 |
-| `GITHUB_WEBHOOK_SECRET` | 自行生成的高熵随机值，与仓库 webhook 的 Secret 保持一致 |
+| `GITHUB_TOKEN`、`GITHUB_WEBHOOK_SECRET` | **可不设置**。令牌和 Webhook Secret 现在在管理页由使用者自己填写；这两个变量只作为旧部署的回退，页面保存后以页面为准。 |
 | `APP_MASTER_KEY` | 32 个随机字节的标准 Base64 编码，用于 AES-GCM。安全生成一次：`openssl rand -base64 32`；将结果保存到密钥管理器并在启动时注入。 |
 | `APP_ADMIN_USERNAME` | 管理员用户名，仅一个账号 |
 | `APP_ADMIN_PASSWORD` | 管理员登录密码（明文）。服务启动时在内存中做 BCrypt 处理，不落盘。更换密码后重新创建容器。 |
@@ -28,7 +27,7 @@ export APP_ADMIN_USERNAME APP_ADMIN_PASSWORD
 
 ## 2. 构建与启动
 
-在项目根目录运行，Compose 会在缺少六个必需变量时给出变量名。该镜像分阶段构建前端并运行测试、打包 Java 与静态文件，最终以 UID/GID 10001 运行：
+在项目根目录运行，Compose 会在缺少三个必需变量（`APP_MASTER_KEY`、`APP_ADMIN_USERNAME`、`APP_ADMIN_PASSWORD`）时给出变量名。该镜像分阶段构建前端并运行测试、打包 Java 与静态文件，最终以 UID/GID 10001 运行：
 
 ```bash
 docker compose config --quiet
@@ -58,9 +57,9 @@ nginx -s reload
 
 1. 用 HTTPS 打开首页并登录。填模型 base URL、API Key 与模型 ID。测试连通后保存。模型地址只接受无 userinfo、查询串和片段的 HTTPS URL；不要附加 `/chat/completions`。
 2. 在管理页填写 SMTP 服务器、端口、发件邮箱、账号、密码或授权码、连接安全方式和收件人，再发送测试通知。未保存前为"未配置"，评审照常进行但不发任何消息。通知会逐条附带修改建议，建议中可能含少量代码，会发送到邮件服务；证据代码行不发送。
-3. 创建令牌：GitHub 头像 → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**。Resource owner 选仓库所属账号或组织；**Repository access** 选 **Only select repositories**，只勾白名单内的仓库；Repository permissions 只授予 **Contents: Read-only** 与 **Pull requests: Read and write**（Metadata 自动只读）；设置有效期（建议 90 天内，到期前轮换）。生成后立即复制，注入环境变量 `GITHUB_TOKEN`，不要写进文件。组织仓库如需审批令牌，请先让组织管理员批准。
+3. 创建令牌：GitHub 头像 → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**。Resource owner 选仓库所属账号或组织；**Repository access** 选 **Only select repositories**，只勾白名单内的仓库；Repository permissions 只授予 **Contents: Read-only** 与 **Pull requests: Read and write**（Metadata 自动只读）；设置有效期（建议 90 天内，到期前轮换）。生成后立即复制，登录管理页填入"GitHub 接入"卡片的"GitHub 令牌"并保存，不要写进文件。组织仓库如需审批令牌，请先让组织管理员批准。
 4. 在管理页"评审仓库"卡片中填写要评审的仓库全名（`owner/repo`，每行一个）并保存，立即生效；未添加任何仓库时不评审任何 PR。移除仓库后，它排队中和进行中的评审会取消。
-5. 在每个白名单仓库添加 webhook：仓库 **Settings → Webhooks → Add webhook**。Payload URL 填 `https://你的域名/webhook/github`，Content type 选 `application/json`，Secret 填上文同一个 `GITHUB_WEBHOOK_SECRET`，启用 SSL verification；事件选 **Let me select individual events**，只勾 **Pull requests**。
+5. 在每个白名单仓库添加 webhook：仓库 **Settings → Webhooks → Add webhook**。Payload URL 填 `https://你的域名/webhook/github`，Content type 选 `application/json`，Secret 填"GitHub 接入"卡片里保存的同一个 Webhook Secret（可在该卡片点"随机生成"，先复制再保存，保存后不再显示），启用 SSL verification；事件选 **Let me select individual events**，只勾 **Pull requests**。
 6. GitHub 的 ping 经过验签后忽略；在 webhook 页的 Recent Deliveries 检查投递。用白名单内、非草稿、同仓库分支的测试 PR 验收。服务用原始请求体验证 `X-Hub-Signature-256`，以 `X-GitHub-Delivery` 去重；不要在代理中修改 JSON 请求体。
 7. 评论以令牌所属账号的名义发出（服务首次使用时用 `GET /user` 取得登录名来识别自己的评论）。令牌过期、被撤销或无权访问某仓库时，该次评审会失败并在评审记录和邮件通知中写明原因。
 

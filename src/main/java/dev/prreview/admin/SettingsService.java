@@ -18,6 +18,7 @@ public class SettingsService {
     private final Path file;
     private final SecretCipher cipher;
     private final JsonStore store;
+    private final String envToken, envSecret;
     private Stored stored;
     private static final int MAX_REPOSITORIES=100;
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}");
@@ -25,13 +26,19 @@ public class SettingsService {
     @Autowired
     public SettingsService(Environment env,ObjectMapper mapper) {
         this(Path.of(env.getProperty("APP_DATA_DIR","./data")),env.getProperty("APP_MASTER_KEY"),
-            new JsonStore(mapper));
+            new JsonStore(mapper),env.getProperty("GITHUB_TOKEN",""),env.getProperty("GITHUB_WEBHOOK_SECRET",""));
     }
     public SettingsService(Path directory,String key,JsonStore store) {
+        this(directory,key,store,"","");
+    }
+    public SettingsService(Path directory,String key,JsonStore store,String envToken,String envSecret) {
         this.file=directory.resolve("settings.json"); this.store=store; this.cipher=new SecretCipher(key);
-        try { this.stored=store.read(file,Stored.class).orElse(new Stored("","","","NONE","",null,List.of())); }
+        this.envToken=envToken==null?"":envToken.trim(); this.envSecret=blank(envSecret)?"":envSecret;
+        try { this.stored=store.read(file,Stored.class).orElse(new Stored("","","","NONE","",null,List.of(),"","")); }
         catch(IOException e) { throw new IllegalStateException("配置文件不可读取"); }
         cipher.decrypt(stored.apiKey,"model-key");
+        cipher.decrypt(stored.githubToken,"github-token");
+        cipher.decrypt(stored.webhookSecret,"github-secret");
         if(stored.smtp!=null)cipher.decrypt(stored.smtp.password(),"smtp-password");
     }
     public synchronized ModelView modelView() {
@@ -58,8 +65,33 @@ public class SettingsService {
     public synchronized ModelView saveModel(ModelInput input) {
         ModelSettings model=resolveModel(input);
         persist(new Stored(model.baseUrl(),model.modelId(),cipher.encrypt(model.apiKey(),"model-key"),
-            stored.method,stored.recipient,stored.smtp,stored.repositories));
+            stored.method,stored.recipient,stored.smtp,stored.repositories,stored.githubToken,stored.webhookSecret));
         return modelView();
+    }
+    public synchronized String githubToken() {
+        String saved=cipher.decrypt(stored.githubToken,"github-token");
+        return saved.isEmpty()?envToken:saved;
+    }
+    public synchronized String webhookSecret() {
+        String saved=cipher.decrypt(stored.webhookSecret,"github-secret");
+        return saved.isEmpty()?envSecret:saved;
+    }
+    public synchronized GithubView githubView() {
+        String token=githubToken();
+        return new GithubView(!token.isEmpty(),token.length()<=8?"":token.substring(token.length()-4),!webhookSecret().isEmpty());
+    }
+    public synchronized GithubView saveGithub(GithubInput input) {
+        if(input==null)throw invalid("请填写 GitHub 令牌和 Webhook Secret");
+        String token=blank(input.token())?null:input.token().trim();
+        String secret=blank(input.webhookSecret())?null:input.webhookSecret().trim();
+        if(token!=null&&(token.length()>4096||token.chars().anyMatch(c->Character.isWhitespace(c)||Character.isISOControl(c))))
+            throw invalid("GitHub 令牌格式错误：不能含空格或换行，最长 4096 字符");
+        if(secret!=null&&(secret.length()<8||secret.length()>256||secret.chars().anyMatch(c->Character.isWhitespace(c)||Character.isISOControl(c))))
+            throw invalid("Webhook Secret 需为 8 到 256 个字符，且不能含空格或换行");
+        persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,stored.repositories,
+            token==null?stored.githubToken:cipher.encrypt(token,"github-token"),
+            secret==null?stored.webhookSecret:cipher.encrypt(secret,"github-secret")));
+        return githubView();
     }
     private NotificationSettings.Method method() {
         return NotificationSettings.Method.from(stored.method);
@@ -92,7 +124,7 @@ public class SettingsService {
     public synchronized NotificationView saveNotification(NotificationInput input) {
         var settings=resolveNotification(input);
         persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,settings.method().name(),
-            settings.recipient(),encryptedSmtp(settings.smtp()),stored.repositories));
+            settings.recipient(),encryptedSmtp(settings.smtp()),stored.repositories,stored.githubToken,stored.webhookSecret));
         return notificationView();
     }
     public synchronized Set<String> repositories() {
@@ -112,7 +144,8 @@ public class SettingsService {
             names.add(name.toLowerCase(Locale.ROOT));
         }
         if(names.size()>MAX_REPOSITORIES)throw invalid("最多添加 "+MAX_REPOSITORIES+" 个仓库");
-        persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,List.copyOf(names)));
+        persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,List.copyOf(names),
+            stored.githubToken,stored.webhookSecret));
         return repositoriesView();
     }
     private SmtpSettings resolveSmtp(SmtpInput input) {
@@ -159,6 +192,7 @@ public class SettingsService {
     public record SmtpView(String host,int port,String from,String username,String security,boolean passwordConfigured,boolean configured) {}
     public record StoredSmtp(String host,int port,String from,String username,String password,String security) {}
     public record RepositoriesView(List<String> repositories) {}
+    public record GithubView(boolean tokenConfigured,String tokenSuffix,boolean secretConfigured) {}
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
-    public record Stored(String baseUrl,String modelId,String apiKey,String method,String recipient,StoredSmtp smtp,List<String> repositories) {}
+    public record Stored(String baseUrl,String modelId,String apiKey,String method,String recipient,StoredSmtp smtp,List<String> repositories,String githubToken,String webhookSecret) {}
 }

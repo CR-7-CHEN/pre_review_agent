@@ -5,7 +5,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { createApi } from './api.js';
 import { tokens } from './theme.js';
 import { Brand, Field, Load, Note, Panel, useLoad } from './common.jsx';
-import { ModelForm, NotificationForm, RepositoryForm } from './Settings.jsx';
+import { GithubForm, ModelForm, NotificationForm, RepositoryForm } from './Settings.jsx';
 import Rules from './Rules.jsx';
 import './style.css';
 const Reviews = lazy(() => import('./Reviews.jsx'));
@@ -93,7 +93,8 @@ function Login({ api, onLogin, notice }) {
 }
 function Workspace({ api, session, onLogout }) {
   const [rulesDirty, setRulesDirty] = useState(false);
-  const model = useLoad(api, '/api/admin/model'),
+  const github = useLoad(api, '/api/admin/github'),
+    model = useLoad(api, '/api/admin/model'),
     notification = useLoad(api, '/api/admin/notification'),
     repositories = useLoad(api, '/api/admin/repositories');
   const [busy, setBusy] = useState(false),
@@ -127,23 +128,26 @@ function Workspace({ api, session, onLogout }) {
       <main className="workspace">
         <Note value={error ? { kind: 'error', text: error } : null} />
         <div className="settings-grid">
-          <Panel n="01" title="模型配置">
+          <Panel n="01" title="GitHub 接入">
+            <Load state={github}>
+              {(data) => <GithubForm api={api} initial={data} />}
+            </Load>
+          </Panel>
+          <Panel n="02" title="模型配置">
             <Load state={model}>
               {(data) => <ModelForm api={api} initial={data} />}
             </Load>
           </Panel>
-          <Panel n="02" title="通知方式">
+          <Panel n="03" title="通知方式">
             <Load state={notification}>
               {(data) => <NotificationForm api={api} initial={data} />}
             </Load>
           </Panel>
-          <div className="wide">
-            <Panel n="03" title="评审仓库">
-              <Load state={repositories}>
-                {(data) => <RepositoryForm api={api} initial={data} />}
-              </Load>
-            </Panel>
-          </div>
+          <Panel n="04" title="评审仓库">
+            <Load state={repositories}>
+              {(data) => <RepositoryForm api={api} initial={data} />}
+            </Load>
+          </Panel>
         </div>
         <Rules api={api} onDirtyChange={setRulesDirty} />
         <Suspense fallback={<div className="load">正在加载评审记录…</div>}>
