@@ -463,13 +463,6 @@ small.hint-success {
   background: #20252a;
   border-radius: 7px;
 }
-.note-link.ant-btn {
-  padding: 0;
-  height: auto;
-  text-align: center;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .review-modal .ant-modal-body {
   max-height: 72vh;
   overflow-y: auto;

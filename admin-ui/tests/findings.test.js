@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   location,
-  noteText,
   ruleLabel,
   severityCounts,
   sortFindings,
@@ -50,11 +49,4 @@ test('位置：行级显示文件:行号，PR 级显示涉及文件，没有文�
 test('规则编号附带中文名称，未知编号原样显示', () => {
   assert.equal(ruleLabel('R2'), 'R2 硬编码密钥');
   assert.equal(ruleLabel('R9'), 'R9');
-});
-
-test('备注列：有失败原因显示原因，成功时显示意见数或未发现不符合项', () => {
-  assert.equal(noteText({ status: 'FAILED', failure: '令牌无效', findingCount: 0 }), '令牌无效');
-  assert.equal(noteText({ status: 'SUCCESS', failure: null, findingCount: 3 }), '3 条意见');
-  assert.equal(noteText({ status: 'SUCCESS', failure: '', findingCount: 0 }), '未发现不符合项');
-  assert.equal(noteText({ status: 'CANCELLED', failure: null, findingCount: 0 }), '查看详情');
 });

@@ -33,10 +33,3 @@ export function severityCounts(findings) {
     count: findings.filter((f) => f.severity === severity).length,
   })).filter((c) => c.count > 0);
 }
-export function noteText(record) {
-  if (record.failure) return record.failure;
-  if (record.status !== 'SUCCESS') return '查看详情';
-  return record.findingCount
-    ? record.findingCount + ' 条意见'
-    : '未发现不符合项';
-}

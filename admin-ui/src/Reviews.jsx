@@ -4,7 +4,6 @@ import { Load, Panel, useLoad } from './common.jsx';
 import {
   isLineLevel,
   location,
-  noteText,
   ruleLabel,
   severityCounts,
   sortFindings,
@@ -185,13 +184,8 @@ export default function Reviews({ api }) {
       key: 'note',
       width: 180,
       render: (_, r) => (
-        <Button
-          type="link"
-          danger={!!r.failure}
-          className="note-link"
-          onClick={() => setSelected(r.id)}
-        >
-          {noteText(r)}
+        <Button size="small" onClick={() => setSelected(r.id)}>
+          查看
         </Button>
       ),
     },

@@ -65,7 +65,7 @@ async page => {
   await page.screenshot({path:'output/playwright/detail-mobile.png',animations:'disabled'});
   await details.getByRole('button',{name:'Close',exact:true}).press('Escape');
   await details.waitFor({state:'hidden'});
-  await page.getByRole('button',{name:'1 条意见'}).click();
+  await page.getByRole('button',{name:/^查\s*看$/}).click();
   await page.getByText('分支缺少回归测试。').waitFor();
   await details.getByRole('button',{name:'Close',exact:true}).press('Escape');
   await details.waitFor({state:'hidden'});
