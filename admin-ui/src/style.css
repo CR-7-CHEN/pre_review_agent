@@ -74,13 +74,6 @@ small {
   height: 29px;
   color: #86bfae;
 }
-.eyebrow {
-  font-size: 10px;
-  letter-spacing: 2.2px;
-  font-weight: 600;
-  color: #a4adb3;
-  margin-bottom: 12px;
-}
 header {
   height: 76px;
   border-bottom: 1px solid #363c44;
@@ -548,19 +541,6 @@ small.hint-success {
   font-size: 14px;
   margin-top: 24px;
 }
-.rule-line {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: #86bfae;
-  font-size: 12px;
-  letter-spacing: 1px;
-  margin-top: 42px;
-}
-.rule-line i {
-  width: 34px;
-  border-top: 1px solid #465058;
-}
 .login-panel {
   padding: 30px;
   background: #262b31;
@@ -577,12 +557,6 @@ small.hint-success {
 }
 .login-panel .field {
   margin-bottom: 24px;
-}
-.login-foot {
-  color: #a4adb3;
-  font-size: 11px;
-  text-align: center;
-  margin-top: 24px;
 }
 .startup {
   min-height: 100vh;
@@ -709,17 +683,11 @@ small.hint-success {
   .login-intro h1 br {
     display: none;
   }
-  .login-intro .eyebrow {
-    font-size: 9px;
-  }
   .intro-copy {
     font-size: 12px;
     margin-top: 12px;
   }
   .intro-copy br {
-    display: none;
-  }
-  .rule-line {
     display: none;
   }
   .login-panel {

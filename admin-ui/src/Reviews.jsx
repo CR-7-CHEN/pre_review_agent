@@ -60,7 +60,6 @@ function Details({ api, id }) {
               </b>
               <State status={r.status} />
             </div>
-            <p className="mono sub">{r.head}</p>
             <dl className="detail-meta">
               <div>
                 <dt>评审时间</dt>

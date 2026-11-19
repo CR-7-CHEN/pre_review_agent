@@ -33,7 +33,6 @@ function Login({ api, onLogin, notice }) {
     <main className="login">
       <div className="login-intro">
         <Brand />
-        <p className="eyebrow">REVIEW WORKSPACE</p>
         <h1>
           把评审规则
           <br />
@@ -44,11 +43,6 @@ function Login({ api, onLogin, notice }) {
           <br />
           只读代码，用证据给出意见。
         </p>
-        <div className="rule-line">
-          <span>自定义评审规范</span>
-          <i />
-          <span>一个工作区</span>
-        </div>
       </div>
       <section className="login-panel">
         <h2>登录管理台</h2>
@@ -93,7 +87,6 @@ function Login({ api, onLogin, notice }) {
             }
           />
         </form>
-        <p className="login-foot">私人工作区 · 仅管理员可访问</p>
       </section>
     </main>
   );

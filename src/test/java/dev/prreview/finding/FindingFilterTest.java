@@ -27,6 +27,31 @@ class FindingFilterTest {
         assertThat(new FindingFilter().filter(new Findings(findings,List.of()),diff,diff,keys,0).lines()).isEmpty();
     }
 
+    @Test void masksCredentialsInEveryOutputEvenWithoutAnR2Report() {
+        String github="ghp_"+"A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+        String quoted="Sup3rS3cretValue!";
+        String dbPassword="Hunter2Pass";
+        String openai="sk-proj-abcdefghijklmnop1234";
+        String pem="-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----";
+        String evidence="String dsn = \"postgres://app:"+dbPassword+"@db/main\";";
+        var diff=List.of(new ChangedFile("src/A.java","added","@@ -0,0 +1 @@\n+"+evidence,1,0));
+        var result=new FindingFilter().filter(new Findings(
+                List.of(new LineFinding("src/A.java",1,"P1","R1",evidence,"改用配置读取，不要写死 "+github+"，也不要写 password = \""+quoted+"\"")),
+                List.of(new PrFinding("P2","R6",List.of("src/A.java"),"多余的调试密钥 "+openai,"删除这段：\n"+pem))),diff,diff,Set.of(),0);
+        assertThat(result.lines()).hasSize(1);
+        assertThat(result.prFindings()).hasSize(1);
+        assertThat(result.toString()).doesNotContain(github,quoted,dbPassword,openai,"MIIEowIBAAKCAQEAfixture");
+        assertThat(result.lines().get(0).finding().suggestion()).contains("改用配置读取").contains("gh").contains("***");
+    }
+
+    @Test void ordinaryWordsAboutCredentialsAreNotMasked() {
+        String suggestion="把 token 校验移到 filter 里，password 字段改用 char[]，调用 getToken() 前先判空";
+        var diff=List.of(file);
+        var result=new FindingFilter().filter(new Findings(List.of(line(2,"throw new Error();")).stream()
+                .map(f->new LineFinding(f.path(),f.line(),f.severity(),f.rule(),f.evidence(),suggestion)).toList(),List.of()),diff,diff,Set.of(),0);
+        assertThat(result.lines().get(0).finding().suggestion()).isEqualTo(suggestion);
+    }
+
     @Test void masksR2EveryOutputAndGeneratesSensitiveFileFindingWithoutContent() {
         String secret="example-private-token-123456";
         var diff=List.of(new ChangedFile("a.java","added","@@ -0,0 +1 @@\n+token=\""+secret+"\";",1,0),

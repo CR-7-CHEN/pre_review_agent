@@ -73,6 +73,15 @@ class ReviewServiceTest {
             .doesNotContain("SUCCESS").doesNotContain("P2=")
             .contains("建议：重复注释没有说明原因，应删除").contains("建议：添加测试").doesNotContain("problem1").doesNotContain("证据");
     }
+    @Test void notificationOmitsEvidenceLinesCopiedIntoSuggestions()throws Exception {
+        String evidence="return cachedValue.orElse(null);";
+        full=List.of(new ChangedFile("src/a.java","added","@@ -0,0 +1 @@\n+"+evidence+"\n",1,0));
+        response=new Findings(List.of(new LineFinding("src/a.java",1,"P1","R1",evidence,"不要这样写：\n"+evidence+"\n改为在找不到时抛出异常")),List.of());
+        service.review(platform.pull,()->true);
+        assertThat(platform.lines).hasSize(1);
+        assertThat(messages).hasSize(1);
+        assertThat(messages.get(0)).doesNotContain(evidence).contains("不要这样写").contains("改为在找不到时抛出异常").contains("证据代码已省略");
+    }
     @Test void redactionAndForcePushKeepPublishedKeys()throws Exception {
         String secret="fixture-only-long-secret";
         String evidence="String key = \""+secret+"\";";

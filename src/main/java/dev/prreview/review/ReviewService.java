@@ -120,9 +120,9 @@ public class ReviewService {
                 long id=platform.publishLine(pull,accepted.finding(),accepted.key());
                 var issue=issue(accepted.finding());
                 session.published.put(accepted.key(),new Archive.Published(pull.head(),id,issue));
-                notices.add(new Notice(issue,accepted.finding().suggestion()));archive.save(pull,session);
+                notices.add(new Notice(issue,accepted.finding().suggestion(),accepted.finding().evidence()));archive.save(pull,session);
             }
-            for(var finding:result.prFindings())notices.add(new Notice(issue(finding),finding.suggestion()));
+            for(var finding:result.prFindings())notices.add(new Notice(issue(finding),finding.suggestion(),null));
             assertOpen(pull,active,expired);
             session.summaryId=platform.summary(pull,session.summaryId,summary(pull,full,result,skipped));
             session.head=pull.head();
@@ -198,7 +198,17 @@ public class ReviewService {
         text.append("\n\n证据过滤丢弃：").append(result.discarded().size());
         return text.toString();
     }
-    private record Notice(Archive.Issue issue,String suggestion) {}
+    private record Notice(Archive.Issue issue,String suggestion,String evidence) {}
+    private static final int MIN_EVIDENCE_LINE=6;
+    private static String omitEvidence(String suggestion,String evidence) {
+        if(evidence==null)return suggestion;
+        String result=suggestion;
+        for(String line:evidence.split("\\R")) {
+            String code=line.strip();
+            if(code.length()>=MIN_EVIDENCE_LINE)result=result.replace(code,"（证据代码已省略）");
+        }
+        return result;
+    }
     private static String notificationText(Pull pull,String status,String failure,List<Notice> notices) {
         List<Archive.Issue> issues=notices.stream().map(Notice::issue).toList();
         StringBuilder text=new StringBuilder(pull.url()).append("\n提交：").append(pull.head()).append("\n").append(statusLabel(status)).append("\n").append(counts(issues));
@@ -209,7 +219,7 @@ public class ReviewService {
             text.append("\n[").append(f.severity()).append("][").append(f.rule()).append("] ")
                 .append(f.line()==null?String.join(", ",f.files()):f.path()+":"+f.line()).append(" ").append(f.problem());
             if(notice.suggestion()!=null&&!notice.suggestion().isBlank())
-                text.append("\n  建议：").append(notice.suggestion().strip().replace("\n","\n    "));
+                text.append("\n  建议：").append(omitEvidence(notice.suggestion(),notice.evidence()).strip().replace("\n","\n    "));
         }
         return text.toString();
     }

@@ -55,14 +55,14 @@ public final class FindingFilter {
             String key=key(f);
             if(!seen.add(key)) { discarded.add("行级意见重复"); continue; }
             if(commentLimit>0 && lines.size()>=commentLimit) { discarded.add("超过显式配置的评论条数上限"); continue; }
-            String evidence="R2".equals(f.rule())?mask(f.evidence()):scrub(f.evidence(),secrets);
-            String suggestion="R2".equals(f.rule())?"从代码和日志移除凭据，改用安全配置，并轮换已暴露凭据":scrub(f.suggestion(),secrets);
+            String evidence="R2".equals(f.rule())?mask(f.evidence()):Credentials.redact(scrub(f.evidence(),secrets));
+            String suggestion="R2".equals(f.rule())?"从代码和日志移除凭据，改用安全配置，并轮换已暴露凭据":Credentials.redact(scrub(f.suggestion(),secrets));
             lines.add(new AcceptedLine(key,new LineFinding(f.path(),f.line(),f.severity(),f.rule(),evidence,suggestion)));
         }
         Set<String> prSeen=new HashSet<>();
         for(PrFinding f:input.prFindings()) {
             if(!valid(f,activeRules) || !fullPaths.containsAll(f.files()) || f.files().stream().anyMatch(p->!p.equals(scrub(p,secrets)))) { discarded.add("PR 级意见规则、文件或格式无效"); continue; }
-            var safe=new PrFinding(f.severity(),f.rule(),List.copyOf(f.files()),scrub(f.reason(),secrets),scrub(f.suggestion(),secrets));
+            var safe=new PrFinding(f.severity(),f.rule(),List.copyOf(f.files()),Credentials.redact(scrub(f.reason(),secrets)),Credentials.redact(scrub(f.suggestion(),secrets)));
             String key=hash(safe.toString());
             if(prSeen.add(key)) prs.add(safe);
             else discarded.add("本次 PR 级意见重复");
