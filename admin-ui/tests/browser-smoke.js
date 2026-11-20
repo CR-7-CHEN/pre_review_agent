@@ -5,7 +5,9 @@ async page => {
   const platformSaves = [];
   const model = {baseUrl:'https://model.example.invalid/v1',modelId:'test-model',apiKeySuffix:'mple',configured:true};
   let channel = {method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false}};
-  const record = {id:'local-sample',repository:'example/review-sample',number:12,head:'123456789abcd',status:'SUCCESS',startedAt:'2026-11-16T12:01:00Z',durationMs:2100,modelCalls:2,findingCount:1,failure:null};
+  const startedAt = await page.evaluate(() => new Date(2026, 0, 2, 0, 5, 59).toISOString());
+  const reviewTime = '2026-01-02 00:05';
+  const record = {id:'local-sample',repository:'example/review-sample',number:12,head:'123456789abcd',status:'SUCCESS',startedAt,durationMs:2100,modelCalls:2,findingCount:1,failure:null};
   await page.unroute('**/api/**');
   await page.route('**/api/**', async route => {
     const path='/api/'+route.request().url().split('/api/').pop().split('?')[0];
@@ -51,6 +53,8 @@ async page => {
   const recordButton = page.getByRole('button',{name:/example\/review-sample/});
   const details = page.getByRole('dialog',{name:'评审详情'});
   await recordButton.waitFor();
+  const recordRow = page.getByRole('row').filter({has:recordButton});
+  assert(await recordRow.getByRole('cell',{name:reviewTime,exact:true}).isVisible(),'评审列表时间格式错误');
   await page.screenshot({path:'output/playwright/desktop.png',fullPage:true,animations:'disabled'});
   const accessPanel=page.getByRole('region',{name:'仓库接入'});
   await accessPanel.waitFor({timeout:5000});
@@ -113,6 +117,13 @@ async page => {
   await page.screenshot({path:'output/playwright/mobile.png',fullPage:true,animations:'disabled'});
   await recordButton.click();
   await page.getByText('证据与行号不匹配').waitFor();await page.getByText('分支缺少回归测试。').waitFor();
+  const detailTime = details.getByText(reviewTime,{exact:true});
+  assert(await detailTime.isVisible(),'评审详情时间格式错误');
+  assert(await detailTime.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getClientRects().length === 1;
+  }),'窄屏评审详情时间换行');
   await checkNoOverflow('窄屏详情溢出');
   await page.screenshot({path:'output/playwright/detail-mobile.png',animations:'disabled'});
   await details.getByRole('button',{name:'Close',exact:true}).press('Escape');

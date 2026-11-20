@@ -91,7 +91,7 @@ async (page) => {
   };
   const edit = async (id) => {
     await panel.getByRole('button', { name: '编辑 ' + id, exact: true }).click();
-    check(await dialog.isVisible(), '点击编辑未打开规则编辑弹窗');
+    await dialog.waitFor({ state: 'visible' });
   };
   const remove = (id) => panel.getByRole('button', { name: '删除 ' + id, exact: true }).click();
   await panel.getByRole('button', { name: '管理规则' }).waitFor();
@@ -193,6 +193,26 @@ async (page) => {
   await panel.getByText(/暂无评审规范/).waitFor();
   check(server.length === 0, '未允许删空');
 
+  const list = panel.getByRole('list', { name: '已保存规则' });
+  server = Array.from({ length: 6 }, (_, i) => ({
+    id: 'R' + (i + 1),
+    content: '# 测试规则 ' + (i + 1),
+  }));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await panel.getByRole('button', { name: '刷新列表' }).click();
+  await panel.getByText('已保存 6 / 20 条').waitFor();
+  const { clientHeight, scrollHeight } = await list.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+  }));
+  check(scrollHeight > clientHeight, `6 条规则无法在区域内滚动（${scrollHeight}/${clientHeight}px）`);
+  await list.hover();
+  const scrollContainer = await list.elementHandle();
+  await page.mouse.wheel(0, 20);
+  await page.waitForFunction((element) => element.scrollTop > 0, scrollContainer, { timeout: 3000 });
+  await page.mouse.wheel(0, -20);
+  await page.waitForFunction((element) => element.scrollTop === 0, scrollContainer, { timeout: 3000 });
+
   server = Array.from({ length: 19 }, (_, i) => ({
     id: 'R' + (i + 1),
     content: '# 测试规则 ' + (i + 1),
@@ -207,7 +227,6 @@ async (page) => {
   await panel.getByText('已保存 20 / 20 条').waitFor();
   check(await add.isDisabled(), '达到 20 条仍可新增');
 
-  const list = panel.getByRole('list', { name: '已保存规则' });
   for (const width of [1440, 375]) {
     await page.setViewportSize({ width, height: 812 });
     const toolbarTop = (await add.boundingBox()).y;
@@ -224,7 +243,7 @@ async (page) => {
   await panel.getByText('已保存 19 / 20 条').waitFor();
   check(await add.isEnabled(), '删除一条后未恢复新增');
   return (
-    'PASS 编辑弹窗、草稿保护、409重读、增删、20 条上限、桌面与手机列表滚动；写请求 ' +
+    'PASS 编辑弹窗、草稿保护、409重读、增删、6 条规则滚轮、20 条上限及桌面与手机列表滚动；写请求 ' +
     writes.length
   );
 }

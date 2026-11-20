@@ -26,14 +26,17 @@ function State({ status }) {
     </span>
   );
 }
-const time = (value) =>
-  new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(new Date(value));
+function formatReviewTime(value) {
+  const date = new Date(value);
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const [month, day, hour, minute] = [
+    date.getMonth() + 1,
+    date.getDate(),
+    date.getHours(),
+    date.getMinutes(),
+  ].map((part) => String(part).padStart(2, '0'));
+  return `${year}-${month}-${day} ${hour}:${minute}`;
+}
 function Finding({ item }) {
   return (
     <li className={'finding ' + item.severity}>
@@ -65,7 +68,7 @@ function Details({ api, id }) {
             <dl className="detail-meta">
               <div>
                 <dt>评审时间</dt>
-                <dd>{time(r.startedAt)}</dd>
+                <dd>{formatReviewTime(r.startedAt)}</dd>
               </div>
               <div>
                 <dt>耗时</dt>
@@ -204,7 +207,7 @@ export default function Reviews({ api }) {
       width: 85,
       render: (v) => (v / 1000).toFixed(1) + 's',
     },
-    { title: '时间', dataIndex: 'startedAt', width: 125, render: time },
+    { title: '时间', dataIndex: 'startedAt', width: 152, render: formatReviewTime },
     {
       title: '失败原因 / 备注',
       key: 'note',
@@ -233,7 +236,7 @@ export default function Reviews({ api }) {
             dataSource={data.items}
             loading={!!state.loading}
             columns={columns}
-            scroll={{ x: 923 }}
+            scroll={{ x: 950 }}
             size="middle"
             pagination={{
               current: page,
