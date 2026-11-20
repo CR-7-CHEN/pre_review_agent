@@ -10,7 +10,7 @@ public class Policy {
     public final Path data;
     public final boolean forks;
     public final int concurrency, windowSeconds, perWindow, files, lines, chars, grepLimit,
-        comments, rounds, seconds, deliveriesDays, closedDays, recordsDays;
+        comments, rounds, seconds, modelConcurrency, deliveriesDays, closedDays, recordsDays;
     public Policy(Environment e) {
         data=Path.of(e.getProperty("APP_DATA_DIR","./data")).toAbsolutePath().normalize();
         forks=e.getProperty("REVIEW_FORKS",Boolean.class,false);
@@ -19,6 +19,7 @@ public class Policy {
         lines=integer(e,"REVIEW_MAX_LINES",4000,1); chars=integer(e,"REVIEW_MAX_CHARS",24000,256);
         grepLimit=integer(e,"REVIEW_GREP_LIMIT",50,1); comments=integer(e,"REVIEW_COMMENT_LIMIT",0,0);
         rounds=integer(e,"REVIEW_MAX_ROUNDS",12,1); seconds=integer(e,"REVIEW_TIMEOUT_SECONDS",480,1);
+        modelConcurrency=integer(e,"REVIEW_MODEL_CONCURRENCY",4,1);
         deliveriesDays=integer(e,"REVIEW_DELIVERY_DAYS",7,1); closedDays=integer(e,"REVIEW_CLOSED_DAYS",30,1);
         recordsDays=integer(e,"REVIEW_RECORD_DAYS",90,1);
     }

@@ -10,7 +10,8 @@
 
 | 变量 | 内容 |
 | --- | --- |
-| `GITHUB_TOKEN`、`GITHUB_WEBHOOK_SECRET` | **可不设置**。令牌和 Webhook Secret 现在在管理页由使用者自己填写；这两个变量只作为旧部署的回退，页面保存后以页面为准。 |
+| `GITHUB_TOKEN`、`GITHUB_WEBHOOK_SECRET` | **可不设置**。令牌和 Webhook Secret 现在在管理页「GitHub 接入」填写；这两个变量只作为旧部署的回退，页面保存后以页面为准。 |
+| `GITLAB_URL`、`GITLAB_TOKEN`、`GITLAB_WEBHOOK_SECRET` | **可不设置**。GitLab 地址（默认 `https://gitlab.com`）、令牌和 Webhook Secret 可在管理页「GitLab 接入」填写；这三个变量作为回退，页面保存后以页面为准。 |
 | `APP_MASTER_KEY` | 32 个随机字节的标准 Base64 编码，用于 AES-GCM。安全生成一次：`openssl rand -base64 32`；将结果保存到密钥管理器并在启动时注入。 |
 | `APP_ADMIN_USERNAME` | 管理员用户名，仅一个账号 |
 | `APP_ADMIN_PASSWORD` | 管理员登录密码（明文）。服务启动时在内存中做 BCrypt 处理，不落盘。更换密码后重新创建容器。 |
@@ -38,7 +39,7 @@ curl --fail --silent http://127.0.0.1:8080/health
 
 健康接口应返回 `{"status":"ok"}`；缺少主密钥、管理哈希等必需设置会阻止服务启动。单独通过容器 HTTP 直接访问管理接口应收到 426；HTTPS 由下一步配置的代理提供。Docker 健康检查只访问本地 `/health`，不发起模型或 GitHub 请求。
 
-持久化使用 Compose 的命名卷 `review-data`，容器内路径固定为 `/data`。首次启动写入通用评审说明和六条初始规则。管理员通过「评审规范 → 管理规则」维护规则，保存后从下一次新评审生效，运行中的评审沿用开始时的规则。备份整个 `/data/rules/` 目录，包括通用说明 `AGENTS.md`、规则正文 `skills/R*.md` 和记录已分配编号的隐藏文件 `.last-rule-id`。重启后，已删除的规则不会恢复，已删除的编号也不会分配给新规则。保留好 `settings.json`（加密后的密钥及通知配置）、`queue.json`（排队及投递去重）、`sessions/`、`agent-state/`、`reviews/` 和 `outbox/`（恢复未交付结果）。智能体上下文和 outbox 中通知凭据均用主密钥加密。临时检出位于 `checkouts/`，评审结束清理；启动时清除上次异常停止的受管检出目录，不要手动在此存放文件。停止服务后备份数据卷，并在单独受保护位置备份主密钥。重启或升级复用原卷；不要执行会移除卷的命令，也不要启动两个实例共用同一卷。
+持久化使用 Compose 的命名卷 `review-data`，容器内路径固定为 `/data`。首次启动写入通用评审说明、六条初始规则及四个子智能体声明（`subagents/security.md`、`testing.md`、`style.md`、`team.md`；仓库专属规则只交给 `team` 子智能体；纯文档或纯配置改动跳过 `testing` 与 `style`，`security` 与 `team` 照常执行；构建与依赖文件（如 `pom.xml`、`build.gradle`、`package.json`、`requirements*.txt`、`pyproject.toml`、`go.mod`、`Cargo.toml`、`CMakeLists.txt`、`Makefile`、`Dockerfile`）不算文档或配置，改动里有这类文件时四个子智能体都执行）。管理员通过「评审规范 → 管理规则」维护全局规则，各仓库可在目标分支 `.pr-review/rules/*.md` 维护仓库专属规则（须含判为问题、不判为问题、默认严重度三项）。备份整个 `/data/rules/` 目录，包括通用说明 `AGENTS.md`、子智能体声明 `subagents/*.md`、规则正文 `skills/R*.md` 和记录已分配编号的隐藏文件 `.last-rule-id`。重启后，已删除的规则不会恢复，已删除的编号也不会分配给新规则。保留好 `settings.json`（加密后的平台凭据、模型密钥及通知配置）、`queue.json`（排队及投递去重）、`sessions/`、`sessions-gitlab-scoped/`（按 GitLab 实例隔离）及旧版 `sessions-gitlab/`、`agent-state/`、`reviews/` 和 `outbox/`（恢复未交付结果）。智能体上下文和 outbox 中通知凭据均用主密钥加密。临时检出位于 `checkouts/`，评审结束清理；启动时清除上次异常停止的受管检出目录，不要手动在此存放文件。停止服务后备份数据卷，并在单独受保护位置备份主密钥。重启或升级复用原卷；不要执行会移除卷的命令，也不要启动两个实例共用同一卷。
 
 完成结果先写入 outbox，恢复时补齐会话、记录和通知。若进程恰在外部通知已送达、确认落盘之前退出，恢复后可能再次发送该条通知；SMTP 不提供本系统可用的跨服务原子提交，因此不能保证这种窗口下通知恰好一次。行内意见仍以 GitHub 上的固定标记去重。
 
@@ -53,14 +54,18 @@ nginx -s reload
 
 示例只代理管理页、对应静态资源与 API、webhook 和健康检查，其余返回 404。Nginx 覆盖 `X-Forwarded-Proto` 等转发头，后端使用 Tomcat native 模式且只信任回环地址 `127.0.0.1`。不要把信任匹配放宽为所有 IP，也不要直接把容器 HTTP 暴露到公网。该设计假定同机进程受信任；不适用于多租户宿主机。管理会话使用服务端失效策略和 Secure/HttpOnly Cookie，仅在 HTTPS 网页录入模型与邮件信息。公网 `https://你的域名/health` 应只返回状态。
 
-## 4. 连接模型与 GitHub
+## 4. 连接模型与代码平台（GitHub / GitLab）
 
 1. 用 HTTPS 打开首页并登录。填模型 base URL、API Key 与模型 ID。测试连通后保存。模型地址只接受无 userinfo、查询串和片段的 HTTPS URL；不要附加 `/chat/completions`。
 2. 在管理页填写 SMTP 服务器、端口、发件邮箱、账号、密码或授权码、连接安全方式和收件人，再发送测试通知。未保存前为"未配置"，评审照常进行但不发任何消息。通知会逐条附带修改建议，建议中可能含少量代码，会发送到邮件服务；证据代码行不发送。
-3. 创建令牌：GitHub 头像 → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**。Resource owner 选仓库所属账号或组织；**Repository access** 选 **Only select repositories**，只勾白名单内的仓库；Repository permissions 只授予 **Contents: Read-only** 与 **Pull requests: Read and write**（Metadata 自动只读）；设置有效期（建议 90 天内，到期前轮换）。生成后立即复制，登录管理页填入"GitHub 接入"卡片的"GitHub 令牌"并保存，不要写进文件。组织仓库如需审批令牌，请先让组织管理员批准。
-4. 在管理页"评审仓库"卡片中填写要评审的仓库全名（`owner/repo`，每行一个）并保存，立即生效；未添加任何仓库时不评审任何 PR。移除仓库后，它排队中和进行中的评审会取消。
-5. 在每个白名单仓库添加 webhook：仓库 **Settings → Webhooks → Add webhook**。Payload URL 填 `https://你的域名/webhook/github`，Content type 选 `application/json`，Secret 填"GitHub 接入"卡片里保存的同一个 Webhook Secret（可在该卡片点"随机生成"，先复制再保存，保存后不再显示），启用 SSL verification；事件选 **Let me select individual events**，只勾 **Pull requests**。
-6. GitHub 的 ping 经过验签后忽略；在 webhook 页的 Recent Deliveries 检查投递。用白名单内、非草稿、同仓库分支的测试 PR 验收。服务用原始请求体验证 `X-Hub-Signature-256`，以 `X-GitHub-Delivery` 去重；不要在代理中修改 JSON 请求体。
+3. 创建并配置令牌：
+   - **GitHub**：GitHub 头像 → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**，授予白名单仓库 **Contents: Read-only** 与 **Pull requests: Read and write**，填入管理页「GitHub 接入」卡片并保存。
+   - **GitLab**：个人或项目访问令牌授予 `api` 与 `read_repository` 权限，在管理页「GitLab 接入」卡片填写 GitLab 根地址（默认 `https://gitlab.com`）、令牌与 Webhook Secret 并保存。 更换实例时须同时填写新实例的令牌和 Webhook Secret。同一实例内留空保留已保存的值。切换后旧实例的排队任务会取消；旧测试版本中没有实例标识的 GitLab 任务需要重新投递。
+4. 在管理页"评审仓库"卡片中填写要评审的仓库（每行一个：GitHub 填 `owner/repo`，GitLab 填 `gitlab:group/project` 或多级子组 `gitlab:group/sub/project`）并保存，立即生效；未添加任何仓库时不评审任何 PR/MR。移除仓库后，它排队中和进行中的评审会取消。
+5. 在每个白名单仓库添加 webhook：
+   - **GitHub**：仓库 **Settings → Webhooks → Add webhook**，Payload URL 填 `https://你的域名/webhook/github`，Content type 选 `application/json`，Secret 填「GitHub 接入」中保存的 Webhook Secret，只勾 **Pull requests**。
+   - **GitLab**：项目 **Settings → Webhooks**，URL 填 `https://你的域名/webhook/gitlab`，Secret token 填「GitLab 接入」中保存的 Webhook Secret，只勾 **Merge request events**，启用 SSL verification。
+6. GitHub 的 ping 经过验签后忽略；更改 PR/MR 的目标分支（GitHub `edited` 变更 `base`、GitLab `update` 变更 `target_branch`）会触发一次全量重评；只改标题、标签、评审人等不会触发。
 7. 评论以令牌所属账号的名义发出（服务首次使用时用 `GET /user` 取得登录名来识别自己的评论）。令牌过期、被撤销或无权访问某仓库时，该次评审会失败并在评审记录和邮件通知中写明原因。
 
 ## 5. 可调参数
@@ -71,12 +76,13 @@ nginx -s reload
 | --- | ---: | --- |
 | `REVIEW_FORKS` | false | 是否允许白名单仓库的外部 fork PR |
 | `REVIEW_CONCURRENCY` | 2 | 全局并发数；每 PR 仍串行 |
+| `REVIEW_MODEL_CONCURRENCY` | 4 | 所有评审共用的模型请求并发上限；每次评审最多 4 个子智能体同时请求，多个 PR 同时评审时超出的请求排队，等待时间计入 `REVIEW_TIMEOUT_SECONDS`。模型服务经常返回 429 限流时调小，额度充足且需要更快时调大 |
 | `REVIEW_WINDOW_SECONDS` / `REVIEW_PER_WINDOW` | 300 / 3 | 每 PR 的时间窗（秒）及窗内评审次数 |
 | `REVIEW_MAX_FILES` / `REVIEW_MAX_LINES` | 40 / 4000 | 评审文件数及改动行数上限 |
 | `REVIEW_MAX_CHARS` | 24000 | 单次文件内容或 diff 的字符预算，最低 256 |
 | `REVIEW_GREP_LIMIT` | 50 | 单次检索最多返回的命中数 |
 | `REVIEW_COMMENT_LIMIT` | 0 | 0 表示默认不设条数上限 |
-| `REVIEW_MAX_ROUNDS` / `REVIEW_TIMEOUT_SECONDS` | 12 / 480 | 每次评审的模型轮数、总时长上限（秒） |
+| `REVIEW_MAX_ROUNDS` / `REVIEW_TIMEOUT_SECONDS` | 12 / 480 | 每个子智能体的模型轮数上限（各自计数，最多 4 个子智能体）、整次评审共用的总时长上限（秒） |
 | `REVIEW_DELIVERY_DAYS` / `REVIEW_CLOSED_DAYS` / `REVIEW_RECORD_DAYS` | 7 / 30 / 90 | 投递去重、已关闭 PR 状态、评审记录保留天数 |
 
 邮件通道的 SMTP 参数全部在管理页配置，不再读取 `SMTP_*` 环境变量。页面默认端口为 587、连接安全为 STARTTLS，端口始终可编辑；若供应商要求隐式 TLS，通常选择 TLS 和端口 465。两种方式均校验服务器证书，STARTTLS 要求成功升级加密连接。账号留空表示无需认证，填写账号时必须设置密码或授权码。密码使用主密钥加密存入 `settings.json`，接口和页面不回显，留空保留；清除密码需明确勾选并同时使用无需认证的账号设置。测试通知使用当前尚未保存的表单，保存不会发送邮件。修改配置后下一次评审生效，发送中的通知沿用开始时的配置。

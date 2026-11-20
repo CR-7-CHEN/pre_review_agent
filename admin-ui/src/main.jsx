@@ -1,11 +1,11 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, ConfigProvider, Input, theme } from 'antd';
+import { Button, ConfigProvider, Input, Tabs, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { createApi } from './api.js';
 import { tokens } from './theme.js';
 import { Brand, Field, Load, Note, Panel, useLoad } from './common.jsx';
-import { GithubForm, ModelForm, NotificationForm, RepositoryForm } from './Settings.jsx';
+import { GithubForm, GitlabForm, ModelForm, NotificationForm, RepositoryForm } from './Settings.jsx';
 import Rules from './Rules.jsx';
 import './style.css';
 const Reviews = lazy(() => import('./Reviews.jsx'));
@@ -94,6 +94,7 @@ function Login({ api, onLogin, notice }) {
 function Workspace({ api, session, onLogout }) {
   const [rulesDirty, setRulesDirty] = useState(false);
   const github = useLoad(api, '/api/admin/github'),
+    gitlab = useLoad(api, '/api/admin/gitlab'),
     model = useLoad(api, '/api/admin/model'),
     notification = useLoad(api, '/api/admin/notification'),
     repositories = useLoad(api, '/api/admin/repositories');
@@ -128,11 +129,32 @@ function Workspace({ api, session, onLogout }) {
       <main className="workspace">
         <Note value={error ? { kind: 'error', text: error } : null} />
         <div className="settings-grid">
-          <Panel n="01" title="GitHub 接入">
-            <Load state={github}>
-              {(data) => <GithubForm api={api} initial={data} />}
-            </Load>
-          </Panel>
+          <div className="wide">
+            <Panel n="01" title="仓库接入">
+              <Tabs
+                items={[
+                  {
+                    key: 'github',
+                    label: 'GitHub',
+                    children: (
+                      <Load state={github}>
+                        {(data) => <GithubForm api={api} initial={data} />}
+                      </Load>
+                    ),
+                  },
+                  {
+                    key: 'gitlab',
+                    label: 'GitLab',
+                    children: (
+                      <Load state={gitlab}>
+                        {(data) => <GitlabForm api={api} initial={data} />}
+                      </Load>
+                    ),
+                  },
+                ]}
+              />
+            </Panel>
+          </div>
           <Panel n="02" title="模型配置">
             <Load state={model}>
               {(data) => <ModelForm api={api} initial={data} />}
@@ -143,11 +165,13 @@ function Workspace({ api, session, onLogout }) {
               {(data) => <NotificationForm api={api} initial={data} />}
             </Load>
           </Panel>
-          <Panel n="04" title="评审仓库">
-            <Load state={repositories}>
-              {(data) => <RepositoryForm api={api} initial={data} />}
-            </Load>
-          </Panel>
+          <div className="wide">
+            <Panel n="04" title="评审仓库">
+              <Load state={repositories}>
+                {(data) => <RepositoryForm api={api} initial={data} />}
+              </Load>
+            </Panel>
+          </div>
         </div>
         <Rules api={api} onDirtyChange={setRulesDirty} />
         <Suspense fallback={<div className="load">正在加载评审记录…</div>}>

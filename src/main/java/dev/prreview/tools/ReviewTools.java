@@ -13,7 +13,7 @@ public final class ReviewTools {
     private final List<ChangedFile> metadata;
     private final Map<String,ChangedFile> incremental=new LinkedHashMap<>(),full=new LinkedHashMap<>();
     private final int maxDiffChars;
-    private final Map<String,String> notices=new LinkedHashMap<>();
+    private final Map<String,String> notices=Collections.synchronizedMap(new LinkedHashMap<>());
 
     public ReviewTools(SafeFiles files,Map<String,Object> prInfo,List<ChangedFile> selectedDiff,List<ChangedFile> fullDiff,int maxDiffChars) {
         this(files,prInfo,selectedDiff,fullDiff,fullDiff,maxDiffChars);

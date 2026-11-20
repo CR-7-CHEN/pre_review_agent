@@ -6,7 +6,10 @@ import dev.prreview.admin.ModelSettings;
 import dev.prreview.finding.*;
 import dev.prreview.tools.ReviewTools;
 import dev.prreview.workspace.SafeFiles;
+import io.agentscope.core.model.Model;
 import io.agentscope.core.state.InMemoryAgentStateStore;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
@@ -22,43 +25,82 @@ public final class ReviewCli {
                     throw new IllegalArgumentException();
             }
             Path directory=Path.of(Objects.requireNonNull(options.get("--review-dir"))).toAbsolutePath().normalize();
-            var mapper=new ObjectMapper();
-            List<ChangedFile> all=mapper.readValue(directory.resolve("files.json").toFile(),new TypeReference<List<ChangedFile>>(){});
-            Map<String,Object> info=mapper.readValue(directory.resolve("pr.json").toFile(),new TypeReference<Map<String,Object>>(){});
-            var selected=DiffSelection.select(all,40,4000);
-            Path temporary=Files.createTempDirectory("pr-review-v0-");
-            try {
-                RuleWorkspace.Snapshot ruleSnapshot=new RuleWorkspace(temporary).snapshot();
-                if(ruleSnapshot.ruleIds().isEmpty()){
-                    System.err.println("本地评审未执行：未配置评审规则。");
-                    return 1;
-                }
-                Path source=Files.isDirectory(directory.resolve("snippets"))?directory.resolve("snippets"):Files.createDirectory(temporary.resolve("source"));
-                ReviewTools tools=new ReviewTools(new SafeFiles(source,24000,50),info,selected.files(),selected.files(),all,24000);
-                AtomicInteger calls=new AtomicInteger();
-                Findings findings;
-                if(options.containsKey("--fixture-response")) findings=mapper.readValue(Path.of(options.get("--fixture-response")).toFile(),Findings.class);
-                else {
-                    String url=required("V0_MODEL_BASE_URL"),model=required("V0_MODEL_ID"),key=required("V0_MODEL_API_KEY");
-                    if(!url.startsWith("https://"))throw new IllegalArgumentException();
-                    findings=new ModelReview(mapper).run(ModelReview.model(new ModelSettings(url,model,key)),tools,temporary,
-                        ruleSnapshot.prompt(),"v0#1",List.of(),12,Duration.ofMinutes(8),calls,new InMemoryAgentStateStore());
-                }
-                var filtered=new FindingFilter().filter(findings,selected.files(),all,Set.of(),0,ruleSnapshot.ruleIds());
-                Map<String,String> skipped=new LinkedHashMap<>(selected.skipped());skipped.putAll(tools.skipped());
-                System.out.println(mapper.writeValueAsString(Map.of("lineFindings",filtered.lines().stream().map(FindingFilter.AcceptedLine::finding).toList(),
-                    "prFindings",filtered.prFindings(),"discarded",filtered.discarded(),"skipped",skipped,"modelCalls",calls.get(),
-                    "mode",options.containsKey("--fixture-response")?"fixture":"live")));
-            } finally {
-                try(var paths=Files.walk(temporary)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
+            Path fixture=options.containsKey("--fixture-response")?Path.of(options.get("--fixture-response")):null;
+            Model liveModel=null;
+            if(fixture==null) {
+                String url=required("V0_MODEL_BASE_URL"),model=required("V0_MODEL_ID"),key=required("V0_MODEL_API_KEY");
+                if(!url.startsWith("https://"))throw new IllegalArgumentException();
+                liveModel=ModelReview.model(new ModelSettings(url,model,key));
             }
+            Map<String,Object> output=execute(directory,fixture,liveModel);
+            System.out.println(new ObjectMapper().writeValueAsString(output));
             return 0;
+        } catch(NoRulesCli e) {
+            System.err.println("本地评审未执行：未配置评审规则。");
+            return 1;
         } catch(Exception e) {
             System.err.println("本地评审失败：检查参数、files.json/pr.json、模型环境变量及结构化响应。");
             return 1;
         }
     }
+    static Map<String,Object> execute(Path directory,Path fixtureResponse,Model liveModel)throws Exception {
+        var mapper=new ObjectMapper();
+        List<ChangedFile> all=mapper.readValue(directory.resolve("files.json").toFile(),new TypeReference<List<ChangedFile>>(){});
+        Map<String,Object> info=mapper.readValue(directory.resolve("pr.json").toFile(),new TypeReference<Map<String,Object>>(){});
+        var selected=DiffSelection.select(all,40,4000);
+        Path temporary=Files.createTempDirectory("pr-review-v0-");
+        try {
+            RuleWorkspace workspace=new RuleWorkspace(temporary);
+            var repoRules=RepoRuleLoader.load("local/sample",loadLocalRepoRules(directory));
+            RuleWorkspace.Snapshot ruleSnapshot=workspace.snapshot().withRepoRules(repoRules);
+            if(ruleSnapshot.ruleIds().isEmpty())throw new NoRulesCli();
+            Path source=Files.isDirectory(directory.resolve("snippets"))?directory.resolve("snippets"):Files.createDirectory(temporary.resolve("source"));
+            ReviewTools tools=new ReviewTools(new SafeFiles(source,24000,50),info,selected.files(),selected.files(),all,24000);
+            AtomicInteger calls=new AtomicInteger();
+            SubagentReview.Result subResult;
+            if(fixtureResponse!=null) {
+                subResult=new SubagentReview.Result(mapper.readValue(fixtureResponse.toFile(),Findings.class),List.of());
+            } else {
+                subResult=new SubagentReview(mapper).run(liveModel,tools,temporary,workspace.subagentsDirectory(),
+                    ruleSnapshot,selected.files(),"v0#1",List.of(),12,Duration.ofMinutes(8),calls,new InMemoryAgentStateStore());
+            }
+            var filtered=new FindingFilter().filter(subResult.findings(),selected.files(),all,Set.of(),0,ruleSnapshot.ruleIds());
+            List<String> discarded=new ArrayList<>(filtered.discarded());
+            discarded.addAll(subResult.discarded());
+            var ruleStats=FindingFilter.mergeOutOfScope(filtered.ruleStats(),subResult.outOfScope(),ruleSnapshot.ruleIds());
+            Map<String,String> skipped=new LinkedHashMap<>(selected.skipped());skipped.putAll(tools.skipped());
+            Map<String,Object> output=new LinkedHashMap<>();
+            output.put("lineFindings",filtered.lines().stream().map(FindingFilter.AcceptedLine::finding).toList());
+            output.put("prFindings",filtered.prFindings());
+            output.put("discarded",List.copyOf(discarded));
+            output.put("skipped",skipped);
+            output.put("modelCalls",calls.get());
+            output.put("mode",fixtureResponse!=null?"fixture":"live");
+            output.put("ruleStats",ruleStats);
+            output.put("subagents",subResult.metrics());
+            return output;
+        } finally {
+            try(var paths=Files.walk(temporary)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
+        }
+    }
+    private static Map<String,String> loadLocalRepoRules(Path directory)throws IOException {
+        Path root=directory.toRealPath();
+        Path parent=root.resolve(".pr-review");
+        Path rulesDir=parent.resolve("rules");
+        if(!Files.isDirectory(parent,LinkOption.NOFOLLOW_LINKS) ||
+           !Files.isDirectory(rulesDir,LinkOption.NOFOLLOW_LINKS) || !rulesDir.toRealPath().equals(rulesDir))return Map.of();
+        Map<String,String> loaded=new LinkedHashMap<>();
+        try(var stream=Files.newDirectoryStream(rulesDir,"*.md")) {
+            for(Path file:stream) {
+                if(SafeFiles.sensitive(file.getFileName().toString()))continue;
+                if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||Files.size(file)>64*1024)continue;
+                loaded.put(file.getFileName().toString(),Files.readString(file,StandardCharsets.UTF_8));
+            }
+        }
+        return loaded;
+    }
     private static String required(String name) {
         String value=System.getenv(name);if(value==null||value.isBlank())throw new IllegalArgumentException();return value;
     }
+    private static final class NoRulesCli extends RuntimeException {}
 }

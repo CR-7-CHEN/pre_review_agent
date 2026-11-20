@@ -2,9 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Button, Input, Modal, Spin } from 'antd';
 import { Note } from './common.jsx';
 import {
+  clearCleanConflicts,
+  clearConflict,
   editRule,
   hasDrafts,
+  isConflicted,
   loadRules,
+  markConflict,
+  mergeRules,
   reloadRule,
   removeRule,
   rulePayload,
@@ -19,14 +24,16 @@ export default function Rules({ api, onDirtyChange }) {
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState(null);
-  const [conflict, setConflict] = useState(false);
+  const [conflicts, setConflicts] = useState({});
   const [modal, modalContext] = Modal.useModal();
   const dirty = hasDrafts(rules || {}) || !!newContent;
   const entry = rules?.[selected];
   const content = creating ? newContent : entry?.draft || '';
+  const conflict = !creating && (entry?.remoteChanged || isConflicted(conflicts, selected));
   const maxLength = 16000;
   const maxRules = 20;
-  const ruleCount = Object.keys(rules || {}).length;
+  const ruleEntries = Object.entries(rules || {});
+  const ruleCount = ruleEntries.filter(([, rule]) => !rule.remoteDeleted).length;
   const atLimit = ruleCount >= maxRules;
 
   useEffect(() => {
@@ -48,6 +55,23 @@ export default function Rules({ api, onDirtyChange }) {
     try {
       const result = await api.get('/api/admin/rules');
       setRules(loadRules(result));
+      setConflicts({});
+    } catch (e) {
+      setNote({ kind: 'error', text: e.message });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function refreshList() {
+    setBusy('refresh');
+    setNote(null);
+    try {
+      const result = await api.get('/api/admin/rules');
+      const nextRules = rules ? mergeRules(rules, result) : loadRules(result);
+      setRules(nextRules);
+      setConflicts((current) => clearCleanConflicts(current, nextRules));
+      setNote({ kind: 'success', text: '已同步规则列表。' });
     } catch (e) {
       setNote({ kind: 'error', text: e.message });
     } finally {
@@ -63,18 +87,17 @@ export default function Rules({ api, onDirtyChange }) {
   function closeEdit() {
     if (busy) return;
     setSelected('');
-    setConflict(false);
     setNote(null);
   }
 
-  function failure(error) {
-    setConflict(error.status === 409 || error.status === 404);
+  function failure(error, targetId = selected, isCreating = creating) {
+    const stale = !isCreating && (error.status === 409 || error.status === 404);
+    if (stale) setConflicts((current) => markConflict(current, targetId, false));
     setNote({
       kind: 'error',
-      text:
-        error.status === 409 || error.status === 404
-          ? '规则已被其他操作修改或删除。草稿已保留，请重新读取后再编辑。'
-          : error.message,
+      text: stale
+        ? '规则已被其他操作修改或删除。草稿已保留，请重新读取后再编辑。'
+        : error.message,
     });
   }
 
@@ -98,10 +121,10 @@ export default function Rules({ api, onDirtyChange }) {
             rulePayload(rules, selected),
           );
       setRules((current) => saveRule(current, result));
-      setSelected('');
       if (creating) setNewContent('');
+      else setConflicts((current) => clearConflict(current, selected));
+      setSelected('');
       setCreating(false);
-      setConflict(false);
       setNote({ kind: 'success', text: '规则已保存，下一次评审生效。' });
     } catch (e) {
       failure(e);
@@ -132,7 +155,7 @@ export default function Rules({ api, onDirtyChange }) {
         setRules(remaining);
         setSelected('');
       }
-      setConflict(false);
+      setConflicts((current) => clearConflict(current, selected));
       setNote({
         kind: 'success',
         text: fresh
@@ -162,19 +185,17 @@ export default function Rules({ api, onDirtyChange }) {
     setNote(null);
     try {
       await api.delete('/api/admin/rules/' + id, {
-        previousContent: rule.original,
+        previousContent: rule.rawOriginal ?? rule.original,
       });
       setRules((current) => removeRule(current, id));
-      if (id === selected) {
-        setSelected('');
-        setConflict(false);
-      }
+      setConflicts((current) => clearConflict(current, id));
+      if (id === selected) setSelected('');
       setNote({ kind: 'success', text: '规则已删除，下一次评审生效。' });
     } catch (e) {
       if (e.status === 409 || e.status === 404) {
         setSelected(id);
         setCreating(false);
-        failure(e);
+        failure(e, id, false);
       } else {
         setNote({ kind: 'error', text: e.message });
       }
@@ -204,7 +225,7 @@ export default function Rules({ api, onDirtyChange }) {
               : setRules((current) =>
                   editRule(current, selected, e.target.value),
                 );
-            setNote(null);
+            if (!conflict) setNote(null);
           }}
         />
         <small id="rule-markdown-hint">
@@ -307,17 +328,23 @@ export default function Rules({ api, onDirtyChange }) {
                   setCreating(true);
                   setSelected('');
                   setNote(null);
-                  setConflict(false);
                 }}
               >
                 新增规则
               </Button>
+              <Button
+                disabled={!!busy}
+                loading={busy === 'refresh'}
+                onClick={refreshList}
+              >
+                刷新列表
+              </Button>
               <small role="status">已保存 {ruleCount} / {maxRules} 条</small>
               {atLimit && <small>删除一条后可新增。</small>}
             </div>
-            {ruleCount > 0 ? (
+            {ruleEntries.length > 0 ? (
               <ul className="rules-list" aria-label="已保存规则" tabIndex={0}>
-                {Object.entries(rules).map(([id, rule]) => {
+                {ruleEntries.map(([id, rule]) => {
                   const title = rule.original.match(/^#{1,6}[ \t]+(.+)$/m)?.[1]
                     .trim()
                     .replace(new RegExp('^' + id + '(?:\\s*[·:：-]\\s*|\\s+|$)', 'i'), '');
@@ -325,8 +352,16 @@ export default function Rules({ api, onDirtyChange }) {
                     <li key={id}>
                       <div className="rule-name">
                         <span>{title ? id + ' · ' + title : id}</span>
+                        {typeof rule.triggered === 'number' && (
+                          <small className="rule-stats">
+                            触发 {rule.triggered} · 丢弃 {rule.discarded || 0}
+                          </small>
+                        )}
                         {rule.draft !== rule.original && (
                           <span className="rules-unsaved">未保存</span>
+                        )}
+                        {rule.remoteChanged && (
+                          <span className="rules-unsaved">{rule.remoteDeleted ? '远端已删除' : '远端已修改'}</span>
                         )}
                       </div>
                       <div className="rule-actions">
@@ -336,8 +371,14 @@ export default function Rules({ api, onDirtyChange }) {
                           onClick={() => {
                             setSelected(id);
                             setCreating(false);
-                            setNote(null);
-                            setConflict(false);
+                            setNote(
+                              rule.remoteChanged || isConflicted(conflicts, id, false)
+                                ? {
+                                    kind: 'error',
+                                    text: '规则已被其他操作修改或删除。草稿已保留，请重新读取后再编辑。',
+                                  }
+                                : null,
+                            );
                           }}
                         >
                           编辑
@@ -345,7 +386,7 @@ export default function Rules({ api, onDirtyChange }) {
                         <Button
                           danger
                           aria-label={'删除 ' + id}
-                          disabled={!!busy}
+                          disabled={!!busy || rule.remoteChanged}
                           onClick={() => deleteRule(id, rule)}
                         >
                           删除
@@ -357,7 +398,7 @@ export default function Rules({ api, onDirtyChange }) {
               </ul>
             ) : !creating && (
               <p className="rules-empty">
-                暂无评审规范，暂不执行模型评审。新增规则后，后续评审会按新规范执行。
+                暂无评审规范。删除全部全局规则且仓库未配置专属规则时，新触发的 PR/MR 会标记为「未配置评审规则」并在评论与通知中说明；新增规则后恢复正常评审。
               </p>
             )}
             {creating && editor}
@@ -371,13 +412,12 @@ export default function Rules({ api, onDirtyChange }) {
         open={!!entry}
         width={720}
         footer={null}
-        maskClosable={false}
-        closable={!busy}
-        keyboard={!busy}
         onCancel={closeEdit}
+        destroyOnHidden
+        centered
       >
         {entry && editor}
-        <Note value={note} />
+        {entry && <Note value={note} />}
       </Modal>
     </section>
   );

@@ -16,7 +16,18 @@ export function location(f) {
   if (f.path) return f.path + (f.line ? ':' + f.line : '');
   return (f.files || []).join('、') || 'PR 整体';
 }
+export function repositoryLabel(record) {
+  if (record.platform !== 'GITLAB') return record.repository;
+  const host = record.gitlabOrigin ? record.gitlabOrigin.replace(/^https?:\/\//, '') + '/' : '';
+  return 'GitLab · ' + host + record.repository;
+}
+export function prLabel(record) {
+  return repositoryLabel(record) + (record.platform === 'GITLAB' ? ' !' : ' #') + record.number;
+}
 export function ruleLabel(rule) {
+  if (typeof rule === 'string' && rule.startsWith('REPO:')) {
+    return '仓库规则 ' + rule.slice(5);
+  }
   return RULE_NAMES[rule] ? rule + ' ' + RULE_NAMES[rule] : rule;
 }
 export function sortFindings(findings) {
@@ -26,6 +37,24 @@ export function sortFindings(findings) {
       Number(isLineLevel(b)) - Number(isLineLevel(a)) ||
       location(a).localeCompare(location(b), 'en', { numeric: true }),
   );
+}
+const SUBAGENT_NAMES = {
+  security: '安全（R2）',
+  testing: '测试覆盖（R5）',
+  style: '风格与聚焦',
+  team: '仓库专属规则',
+};
+export function subagentLine(s) {
+  const name = SUBAGENT_NAMES[s.name] || s.name;
+  const status = s.status || (s.skipped ? 'SKIPPED' : 'SUCCESS');
+  const stats = s.modelCalls + ' 次调用 · ' + (s.durationMs / 1000).toFixed(1) + ' 秒';
+  if (status === 'SKIPPED')
+    return { name, status, text: '已跳过（' + (s.skipReason || '无需执行') + '）' };
+  if (status === 'FAILED')
+    return { name, status, text: '失败：' + (s.failure || '原因未知') + ' · ' + stats };
+  if (status === 'CANCELLED')
+    return { name, status, text: '已取消：' + (s.failure || '原因未知') + ' · ' + stats };
+  return { name, status, text: stats + ' · 产出 ' + s.findingCount + ' 条' };
 }
 export function severityCounts(findings) {
   return SEVERITIES.map((severity) => ({

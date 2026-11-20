@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   location,
+  prLabel,
   ruleLabel,
   severityCounts,
   sortFindings,
+  subagentLine,
 } from '../src/findings.js';
 
 const line = (severity, path, n, rule = 'R1') => ({ severity, rule, path, line: n, problem: 'p' });
@@ -46,7 +48,32 @@ test('位置：行级显示文件:行号，PR 级显示涉及文件，没有文�
   assert.equal(location(pr('P1', [])), 'PR 整体');
 });
 
-test('规则编号附带中文名称，未知编号原样显示', () => {
+test('规则编号附带中文名称，仓库规则带前缀，未知编号原样显示', () => {
   assert.equal(ruleLabel('R2'), 'R2 硬编码密钥');
   assert.equal(ruleLabel('R9'), 'R9');
+  assert.equal(ruleLabel('REPO:team-tx'), '仓库规则 team-tx');
+});
+
+test('记录标识：GitHub 显示 #编号，GitLab 显示 !编号并标注平台，旧记录按 GitHub 处理', () => {
+  assert.equal(prLabel({ repository: 'owner/repo', number: 3, platform: 'GITHUB' }), 'owner/repo #3');
+  assert.equal(prLabel({ repository: 'owner/repo', number: 3 }), 'owner/repo #3');
+  assert.equal(prLabel({ repository: 'group/sub/app', number: 7, platform: 'GITLAB' }), 'GitLab · group/sub/app !7');
+  assert.equal(prLabel({ repository: 'group/sub/app', number: 7, platform: 'GITLAB', gitlabOrigin: 'https://team.example' }), 'GitLab · team.example/group/sub/app !7');
+});
+
+test('子智能体执行情况：完成、跳过、失败、已取消分别显示状态和原因，旧记录没有 status 时按 skipped 推断', () => {
+  const base = { durationMs: 1500, modelCalls: 3, findingCount: 2 };
+  assert.deepEqual(subagentLine({ ...base, name: 'security', status: 'SUCCESS' }), {
+    name: '安全（R2）', status: 'SUCCESS', text: '3 次调用 · 1.5 秒 · 产出 2 条',
+  });
+  assert.deepEqual(subagentLine({ ...base, name: 'testing', skipped: true, skipReason: '纯文档改动跳过' }), {
+    name: '测试覆盖（R5）', status: 'SKIPPED', text: '已跳过（纯文档改动跳过）',
+  });
+  assert.deepEqual(subagentLine({ ...base, name: 'style', status: 'FAILED', failure: '模型轮数已达上限（12 轮），未产出有效结果' }), {
+    name: '风格与聚焦', status: 'FAILED', text: '失败：模型轮数已达上限（12 轮），未产出有效结果 · 3 次调用 · 1.5 秒',
+  });
+  assert.deepEqual(subagentLine({ ...base, name: 'team', status: 'CANCELLED', failure: '因「风格与聚焦」失败已取消' }), {
+    name: '仓库专属规则', status: 'CANCELLED', text: '已取消：因「风格与聚焦」失败已取消 · 3 次调用 · 1.5 秒',
+  });
+  assert.equal(subagentLine({ ...base, name: 'security', skipped: false }).status, 'SUCCESS');
 });

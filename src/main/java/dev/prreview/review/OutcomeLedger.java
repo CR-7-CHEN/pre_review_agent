@@ -38,7 +38,8 @@ public final class OutcomeLedger {
             var current=archive.load(entry.pull());
             current.published.putAll(entry.session().published);
             if(record.status().equals("SUCCESS")&&(current.completedAt==null||current.completedAt.compareTo(record.startedAt())<=0)) {
-                current.head=entry.session().head;current.summaryId=entry.session().summaryId;
+                current.head=entry.session().head;current.targetBranch=entry.session().targetBranch;
+                current.summaryId=entry.session().summaryId;
                 current.previousPr=entry.session().previousPr;current.completedAt=record.startedAt();
             } else if(current.summaryId==null)current.summaryId=entry.session().summaryId;
             archive.save(entry.pull(),current);
@@ -51,7 +52,8 @@ public final class OutcomeLedger {
             catch(NotificationException e) {
                 archive.record(new Archive.Record(record.id(),record.repository(),record.number(),record.head(),record.status(),
                     record.startedAt(),record.durationMs(),record.modelCalls(),record.findingCount(),
-                    (record.failure().isEmpty()?"":record.failure()+"；")+"通知未送达："+e.getMessage(),record.findings(),record.discarded()));
+                    (record.failure().isEmpty()?"":record.failure()+"；")+"通知未送达："+e.getMessage(),
+                    record.findings(),record.discarded(),record.ruleStats(),record.subagents(),record.platform(),record.gitlabOrigin()));
             }
         }
         Files.deleteIfExists(folder.resolve(record.id()+".json"));

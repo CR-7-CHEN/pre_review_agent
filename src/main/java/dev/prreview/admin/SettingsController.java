@@ -21,6 +21,8 @@ public class SettingsController {
     @PutMapping("/notification") public SettingsService.NotificationView notification(@RequestBody NotificationInput input) { return settings.saveNotification(input); }
     @GetMapping("/github") public SettingsService.GithubView github() { return settings.githubView(); }
     @PutMapping("/github") public SettingsService.GithubView github(@RequestBody GithubInput input) { return settings.saveGithub(input); }
+    @GetMapping("/gitlab") public SettingsService.GitlabView gitlab() { return settings.gitlabView(); }
+    @PutMapping("/gitlab") public SettingsService.GitlabView gitlab(@RequestBody GitlabInput input) { return settings.saveGitlab(input); }
     @GetMapping("/repositories") public SettingsService.RepositoriesView repositories() { return settings.repositoriesView(); }
     @PutMapping("/repositories") public SettingsService.RepositoriesView repositories(@RequestBody RepositoriesInput input) { return settings.saveRepositories(input); }
     @PostMapping("/notification/test") public ProbeResult testNotification(@RequestBody NotificationInput input) {

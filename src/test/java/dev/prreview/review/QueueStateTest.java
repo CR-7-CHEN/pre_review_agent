@@ -4,6 +4,20 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
 class QueueStateTest {
+    @Test void sameHeadRetargetCancelsRunningWorkAndSchedulesOneFollowUp() {
+        QueueState queue=new QueueState();
+        Pull pull=new Pull("owner/repo",3,"a".repeat(40));
+        queue.accept("open",pull,false,10);
+        assertThat(queue.claim(11,10,100)).isEqualTo(pull);
+        queue.accept("base-changed",pull,false,true,12);
+        assertThat(queue.active(pull)).isFalse();
+        queue.finish(pull);
+        assertThat(queue.claim(13,10,100)).isEqualTo(pull);
+        queue.accept("base-changed",pull,false,true,14);
+        assertThat(queue.active(pull)).isTrue();
+        queue.finish(pull);
+        assertThat(queue.claim(15,10,100)).isNull();
+    }
     @Test void replayDoesNotReplaceNewestAndClosedPrCancelsWork() {
         QueueState queue = new QueueState();
         Pull a = new Pull("owner/repo", 7, "a".repeat(40));

@@ -45,10 +45,13 @@ public class JobQueue {
     }
     @EventListener(ApplicationReadyEvent.class)
     public void start(){scheduler.scheduleWithFixedDelay(this::tick,0,200,TimeUnit.MILLISECONDS);}
-    public synchronized void enqueue(String delivery,Pull pull,boolean closed)throws IOException {
+    public void enqueue(String delivery,Pull pull,boolean closed)throws IOException {
+        enqueue(delivery,pull,closed,false);
+    }
+    public synchronized void enqueue(String delivery,Pull pull,boolean closed,boolean retargeted)throws IOException {
         if(stopping)throw new IOException("队列暂不可用");
         byte[] previous=mapper.writeValueAsBytes(state);
-        state.accept(delivery,pull,closed,System.currentTimeMillis());
+        state.accept(delivery,pull,closed,retargeted,System.currentTimeMillis());
         try{persist();}catch(IOException e){state=mapper.readValue(previous,QueueState.class);storageFailed();throw e;}
     }
     public boolean healthy(){return !stopping&&!storageFailed;}
@@ -80,8 +83,7 @@ public class JobQueue {
         var expired=state.slots.entrySet().stream().filter(e->e.getValue().running==null&&e.getValue().closedAt!=null&&
             e.getValue().closedAt<now-Duration.ofDays(policy.closedDays).toMillis()).map(Map.Entry::getKey).toList();
         for(String key:expired) {
-            int pos=key.lastIndexOf('#');
-            try{reviews.expire(new Pull(key.substring(0,pos),Integer.parseInt(key.substring(pos+1)),"0".repeat(40)));state.slots.remove(key);}
+            try{reviews.expire(Pull.fromKey(key,"0".repeat(40)));state.slots.remove(key);}
             catch(Exception e){LOG.error("已关闭 PR 的会话清理失败，将在下次清理时重试");}
         }
         try{archive.prune(policy.recordsDays);}catch(IOException e){LOG.error("过期评审记录清理失败，将在下次清理时重试");}

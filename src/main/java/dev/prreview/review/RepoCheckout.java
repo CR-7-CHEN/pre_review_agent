@@ -1,6 +1,7 @@
 package dev.prreview.review;
 
 import dev.prreview.finding.ChangedFile;
+import dev.prreview.platform.Platform;
 import dev.prreview.workspace.SafeFiles;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.*;
@@ -10,6 +11,10 @@ import org.eclipse.jgit.revwalk.*;
 import org.eclipse.jgit.revwalk.filter.RevFilter;
 import org.eclipse.jgit.treewalk.*;
 import org.eclipse.jgit.transport.*;
+import org.eclipse.jgit.transport.http.*;
+import java.net.Proxy;
+import java.net.URI;
+import java.net.URL;
 import java.nio.file.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -21,19 +26,129 @@ public final class RepoCheckout implements ReviewSource {
     public final Map<String,String> skipped=new LinkedHashMap<>();
     private final Set<ObjectId> protectedObjects=new HashSet<>();
     public RepoCheckout(Policy policy,Pull pull,String base,String token)throws Exception {
+        this(policy,pull,base,null,token,"https://gitlab.com");
+    }
+    public RepoCheckout(Policy policy,Pull pull,String base,String targetBranch,String token,String gitlabUrl)throws Exception {
+        this(policy,pull,base,targetBranch,token,remoteUrl(pull,gitlabUrl),true);
+    }
+    static RepoCheckout openRemote(Policy policy,Pull pull,String base,String targetBranch,String token,String remoteUrl)throws Exception {
+        return new RepoCheckout(policy,pull,base,targetBranch,token,remoteUrl,false);
+    }
+    private RepoCheckout(Policy policy,Pull pull,String base,String targetBranch,String token,String remote,boolean requireHttps)throws Exception {
         Files.createDirectories(policy.data.resolve("checkouts"));
         directory=Files.createTempDirectory(policy.data.resolve("checkouts"),"review-");
         code=Files.createDirectory(directory.resolve("code"));
         Git opened=null;
         try {
             opened=Git.init().setBare(true).setDirectory(directory.resolve("objects.git").toFile()).call();
-            opened.fetch().setRemote("https://github.com/"+pull.repository()+".git")
-                .setCredentialsProvider(new UsernamePasswordCredentialsProvider("x-access-token",token))
-                .setRefSpecs(new RefSpec("+refs/pull/"+pull.number()+"/head:refs/review/head"), new RefSpec("+"+base+":refs/review/base"))
-                .setTimeout(60).call();
-            if(!opened.getRepository().resolve("refs/review/head").name().equals(pull.head()))throw new StalePull();
+            StoredConfig config=opened.getRepository().getConfig();
+            config.setEnum("http",null,"followRedirects",HttpConfig.HttpRedirectMode.FALSE);
+            URI remoteUri=URI.create(remote);
+            boolean httpRemote=isHttp(remoteUri);
+            if(httpRemote) {
+                if(requireHttps && !"https".equalsIgnoreCase(remoteUri.getScheme()))
+                    throw new IllegalArgumentException("检出地址必须使用 HTTPS");
+                if(remoteUri.getHost()==null || remoteUri.getRawAuthority()==null)
+                    throw new IllegalArgumentException("检出地址无效");
+                String origin=remoteUri.getScheme()+"://"+remoteUri.getRawAuthority();
+                config.setEnum("http",origin,"followRedirects",HttpConfig.HttpRedirectMode.FALSE);
+                config.setEnum("http",remote,"followRedirects",HttpConfig.HttpRedirectMode.FALSE);
+            } else if(requireHttps) {
+                throw new IllegalArgumentException("检出地址必须使用 HTTPS");
+            }
+            config.save();
+            String user=pull.platform()==Platform.GITLAB?"oauth2":"x-access-token";
+            var fetch=opened.fetch().setRemote(remote)
+                .setCredentialsProvider(httpRemote
+                    ?scopedCredentials(remoteUri,user,token,requireHttps)
+                    :new UsernamePasswordCredentialsProvider(user,""))
+                .setRefSpecs(fetchRefSpecs(pull,base,targetBranch))
+                .setTimeout(60);
+            if(httpRemote) {
+                fetch.setTransportConfigCallback(transport->{
+                    if(transport instanceof TransportHttp http) {
+                        HttpConnectionFactory baseFactory=http.getHttpConnectionFactory();
+                        http.setHttpConnectionFactory(pinnedHttpFactory(
+                            baseFactory==null?new JDKHttpConnectionFactory():baseFactory,
+                            remoteUri,requireHttps));
+                    }
+                });
+            }
+            fetch.call();
+            ObjectId resolvedHead=opened.getRepository().resolve("refs/review/head");
+            if(resolvedHead==null||!resolvedHead.name().equals(pull.head()))throw new StalePull();
+            if(base!=null&&base.matches("[a-f0-9]{40}")&&!opened.getRepository().getObjectDatabase().has(ObjectId.fromString(base)))
+                throw new StalePull();
             git=opened;
         } catch(Exception e) { if(opened!=null)opened.close();remove(directory);throw e; }
+    }
+    private static boolean isHttp(URI uri) {
+        String scheme=uri.getScheme();
+        return "https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme);
+    }
+    private static int effectivePort(String scheme,int port) {
+        if(port>0) return port;
+        if("https".equalsIgnoreCase(scheme)) return 443;
+        if("http".equalsIgnoreCase(scheme)) return 80;
+        return -1;
+    }
+    static boolean matchesOrigin(URI expected,String scheme,String host,int port,boolean requireHttps) {
+        if(expected==null || scheme==null || host==null || expected.getScheme()==null || expected.getHost()==null) return false;
+        if(requireHttps && !"https".equalsIgnoreCase(scheme)) return false;
+        return expected.getScheme().equalsIgnoreCase(scheme)
+            && expected.getHost().equalsIgnoreCase(host)
+            && effectivePort(expected.getScheme(),expected.getPort())==effectivePort(scheme,port);
+    }
+    static CredentialsProvider scopedCredentials(URI expected,String user,String token,boolean requireHttps) {
+        UsernamePasswordCredentialsProvider delegate=new UsernamePasswordCredentialsProvider(user,token==null?"":token);
+        return new CredentialsProvider() {
+            @Override public boolean isInteractive() { return false; }
+            @Override public boolean supports(CredentialItem... items) { return delegate.supports(items); }
+            @Override public boolean get(URIish uri,CredentialItem... items) {
+                if(uri==null || !matchesOrigin(expected,uri.getScheme(),uri.getHost(),uri.getPort(),requireHttps)) return false;
+                return delegate.get(uri,items);
+            }
+        };
+    }
+    private static HttpConnectionFactory pinnedHttpFactory(HttpConnectionFactory delegate,URI expected,boolean requireHttps) {
+        return new HttpConnectionFactory() {
+            private void verify(URL url) throws IOException {
+                if(url==null || !matchesOrigin(expected,url.getProtocol(),url.getHost(),url.getPort(),requireHttps))
+                    throw new IOException("拒绝跨主机或非预期协议的检出请求");
+            }
+            @Override public HttpConnection create(URL url) throws IOException {
+                verify(url);
+                return delegate.create(url);
+            }
+            @Override public HttpConnection create(URL url,Proxy proxy) throws IOException {
+                verify(url);
+                return delegate.create(url,proxy);
+            }
+        };
+    }
+    private static String remoteUrl(Pull pull,String gitlabUrl) {
+        if(pull.platform()==Platform.GITLAB) {
+            if (pull.gitlabOrigin()==null || !pull.gitlabOrigin().equals(gitlabUrl))
+                throw new IllegalArgumentException("检出凭据与 GitLab 实例不匹配");
+            URI uri=URI.create(pull.gitlabOrigin());
+            if(!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost()==null || uri.getUserInfo()!=null)
+                throw new IllegalArgumentException("GitLab 检出地址必须为 HTTPS");
+            return pull.gitlabOrigin()+"/"+pull.repository()+".git";
+        }
+        return "https://github.com/"+pull.repository()+".git";
+    }
+    static List<RefSpec> fetchRefSpecs(Pull pull,String base,String targetBranch) {
+        boolean gitlab=pull.platform()==Platform.GITLAB;
+        String headRef=gitlab
+            ?"+refs/merge-requests/"+pull.number()+"/head:refs/review/head"
+            :"+refs/pull/"+pull.number()+"/head:refs/review/head";
+        String baseRef;
+        if(gitlab&&targetBranch!=null&&!targetBranch.isBlank()&&Repository.isValidRefName("refs/heads/"+targetBranch)) {
+            baseRef="+refs/heads/"+targetBranch+":refs/review/base";
+        } else {
+            baseRef="+"+base+":refs/review/base";
+        }
+        return List.of(new RefSpec(headRef),new RefSpec(baseRef));
     }
     RepoCheckout(Path directory,Git git) throws IOException {
         this.directory=directory;this.git=git;code=Files.createDirectories(directory.resolve("code"));
@@ -105,6 +220,31 @@ public final class RepoCheckout implements ReviewSource {
             tree.addTree(walk.parseCommit(ObjectId.fromString(commit)).getTree());tree.setRecursive(true);
             while(tree.next())if(SafeFiles.sensitive(tree.getPathString()))protectedObjects.add(tree.getObjectId(0).copy());
         }
+    }
+    public Map<String,String> targetRules(String baseCommit)throws IOException {
+        if(baseCommit==null||baseCommit.isBlank())return Map.of();
+        protect(baseCommit);
+        Repository repo=git.getRepository();
+        Map<String,String> loaded=new LinkedHashMap<>();
+        try(RevWalk walk=new RevWalk(repo);TreeWalk tree=new TreeWalk(repo)) {
+            tree.addTree(walk.parseCommit(ObjectId.fromString(baseCommit)).getTree());
+            tree.setRecursive(true);
+            tree.setFilter(org.eclipse.jgit.treewalk.filter.PathFilter.create(".pr-review/rules"));
+            while(tree.next()) {
+                String path=tree.getPathString();
+                if(!path.startsWith(".pr-review/rules/"))continue;
+                if(SafeFiles.sensitive(path)||protectedObjects.contains(tree.getObjectId(0)))continue;
+                String name=path.substring(".pr-review/rules/".length());
+                if(name.contains("/")||!name.endsWith(".md"))continue;
+                if(!tree.getFileMode(0).equals(FileMode.REGULAR_FILE)&&!tree.getFileMode(0).equals(FileMode.EXECUTABLE_FILE))continue;
+                ObjectLoader object=repo.open(tree.getObjectId(0));
+                if(object.getSize()>64*1024)continue;
+                byte[] bytes=object.getBytes();
+                if(RawText.isBinary(bytes))continue;
+                loaded.put(name,new String(bytes,StandardCharsets.UTF_8));
+            }
+        }
+        return Collections.unmodifiableMap(loaded);
     }
     public void export(String head)throws IOException {
         protect(head);

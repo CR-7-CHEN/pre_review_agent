@@ -116,7 +116,7 @@ public class GitHubClient implements PlatformClient {
         }
         return positiveId(request(token,"POST",endpoint,payload));
     }
-    public static class PlatformException extends RuntimeException {
+    public static class PlatformException extends PlatformClient.PlatformException {
         private final int status;
         public PlatformException(int status){super(describe(status)+"（HTTP "+status+"）");this.status=status;}
         public PlatformException(String message){super(message);this.status=0;}

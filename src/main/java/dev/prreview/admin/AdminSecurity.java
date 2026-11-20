@@ -47,7 +47,7 @@ public class AdminSecurity {
             .addFilterBefore(new OncePerRequestFilter(){
                 @Override protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
                     String path=requestPath(req);
-                    if(!req.isSecure() && !path.equals("/health") && !path.equals("/webhook/github")) {
+                    if(!req.isSecure() && !path.equals("/health") && !path.equals("/webhook/github") && !path.equals("/webhook/gitlab")) {
                         reply(mapper,res,426,ProbeResult.failure("HTTPS_REQUIRED","管理页仅允许 HTTPS")); return;
                     }
                     chain.doFilter(req,res);
@@ -55,11 +55,11 @@ public class AdminSecurity {
             },ChannelProcessingFilter.class)
             .authorizeHttpRequests(auth->auth
                 .requestMatchers(HttpMethod.GET,"/health","/","/login","/index.html","/assets/**","/favicon.svg","/api/auth/csrf").permitAll()
-                .requestMatchers(HttpMethod.POST,"/webhook/github","/api/auth/login").permitAll()
+                .requestMatchers(HttpMethod.POST,"/webhook/github","/webhook/gitlab","/api/auth/login").permitAll()
                 .requestMatchers("/api/auth/session","/admin","/admin/","/api/admin/**").authenticated()
                 .anyRequest().denyAll())
             .requestCache(cache->cache.disable())
-            .csrf(csrf->csrf.ignoringRequestMatchers("/webhook/github"))
+            .csrf(csrf->csrf.ignoringRequestMatchers("/webhook/github","/webhook/gitlab"))
             .exceptionHandling(errors->errors
                 .authenticationEntryPoint((req,res,err)->{
                     String path=requestPath(req);

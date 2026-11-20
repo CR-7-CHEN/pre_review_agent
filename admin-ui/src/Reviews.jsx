@@ -4,9 +4,12 @@ import { Load, Panel, useLoad } from './common.jsx';
 import {
   isLineLevel,
   location,
+  prLabel,
+  repositoryLabel,
   ruleLabel,
   severityCounts,
   sortFindings,
+  subagentLine,
 } from './findings.js';
 const PAGE_SIZE = 10;
 const labels = { SUCCESS: '评审完成', FAILED: '评审失败', CANCELLED: '已取消' };
@@ -41,6 +44,7 @@ function Finding({ item }) {
       </div>
       <p className="location">{location(item)}</p>
       <p className="problem">{item.problem}</p>
+      {item.evidence && <pre className="evidence">{item.evidence}</pre>}
     </li>
   );
 }
@@ -50,13 +54,12 @@ function Details({ api, id }) {
     <Load state={state}>
       {(r) => {
         const findings = sortFindings(r.findings || []),
-          discarded = r.discarded || [];
+          discarded = r.discarded || [],
+          subagents = r.subagents || [];
         return (
           <>
             <div className="detail-title">
-              <b>
-                {r.repository} #{r.number}
-              </b>
+              <b>{prLabel(r)}</b>
               <State status={r.status} />
             </div>
             <dl className="detail-meta">
@@ -122,6 +125,25 @@ function Details({ api, id }) {
             ) : (
               <p className="sub empty-note">没有被丢弃的意见。</p>
             )}
+            {subagents.length > 0 && (
+              <>
+                <div className="section-head">
+                  <h3>
+                    子智能体执行 <span>{subagents.length}</span>
+                  </h3>
+                </div>
+                <ul className="discarded subagents">
+                  {subagents.map((s) => {
+                    const line = subagentLine(s);
+                    return (
+                      <li key={s.name} className={line.status.toLowerCase()}>
+                        {line.name + '：' + line.text}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
           </>
         );
       }}
@@ -145,7 +167,7 @@ export default function Reviews({ api }) {
   }, [state.data, page]);
   const columns = [
     {
-      title: '仓库 / PR',
+      title: '仓库 / PR·MR',
       key: 'repository',
       width: 250,
       render: (_, r) => (
@@ -154,8 +176,12 @@ export default function Reviews({ api }) {
           className="record-link"
           onClick={() => setSelected(r.id)}
         >
-          <span>{r.repository}</span>
-          <span className="sub">#{r.number}</span>
+          <span>
+            {repositoryLabel(r)}
+          </span>
+          <span className="sub">
+            {(r.platform === 'GITLAB' ? '!' : '#') + r.number}
+          </span>
         </Button>
       ),
     },

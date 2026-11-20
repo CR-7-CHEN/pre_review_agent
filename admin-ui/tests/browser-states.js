@@ -11,6 +11,7 @@ async page => {
    if(path==='/api/admin/model/test')return json({ok:false,message:'模型 ID 无效。'});
    if(path==='/api/admin/model')return json({baseUrl:'https://example.invalid/v1',modelId:'sample',apiKeySuffix:'',configured:false});
    if(path==='/api/admin/github')return json({tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
+   if(path==='/api/admin/gitlab')return json({url:'https://gitlab.com',tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
    if(path==='/api/admin/repositories')return json({repositories:[]});
    if(path==='/api/admin/notification')return json({method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false}});
    if(path==='/api/admin/reviews')return json(empty?{items:[],total:0,page:1,size:10}:{items:[{id:'sample',repository:'example/sample',number:1,head:'1234567890',status:'FAILED',startedAt:'2026-11-16T12:01:00Z',durationMs:500,modelCalls:1,findingCount:0,failure:'模型请求超时'}],total:1,page:1,size:10});
@@ -20,10 +21,10 @@ async page => {
   await page.setViewportSize({width:1440,height:1000});
   await page.goto('http://127.0.0.1:5797');
   await page.getByRole('button',{name:/重\s*试/}).first().waitFor();
-  assert(await page.getByRole('alert').count()===4,'各卡片错误未隔离');
+  assert(await page.getByRole('alert').count()===6,'各卡片错误未隔离');
   await page.screenshot({path:'output/playwright/errors.png',fullPage:true});
   failed=false;
-  for(let i=0;i<4;i++)await page.getByRole('button',{name:/重\s*试/}).first().click();
+  for(let i=0;i<6;i++)await page.getByRole('button',{name:/重\s*试/}).first().click();
   await page.getByText('暂无评审记录。收到符合条件的 PR 事件后，记录会出现在这里。').waitFor();
   await page.screenshot({path:'output/playwright/empty.png',fullPage:true});
   await page.getByLabel('收件邮箱').fill('sample@example.invalid');

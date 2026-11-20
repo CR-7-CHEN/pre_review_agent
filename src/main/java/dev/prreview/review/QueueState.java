@@ -13,12 +13,16 @@ public class QueueState {
         public List<Long> starts = new ArrayList<>();
     }
     public void accept(String delivery, Pull pull, boolean closed, long now) {
+        accept(delivery,pull,closed,false,now);
+    }
+    public void accept(String delivery, Pull pull, boolean closed, boolean retargeted, long now) {
         if (deliveries.putIfAbsent(delivery,now) != null) return;
         Slot slot = slots.computeIfAbsent(pull.key(), k -> new Slot());
         if (closed) {
             slot.pending = null; slot.cancelled = true; slot.closedAt = now;
         } else {
             slot.closedAt = null;
+            if (retargeted && slot.running != null) slot.cancelled=true;
             if (!pull.equals(slot.running) || slot.cancelled) slot.pending = pull;
         }
     }

@@ -1,6 +1,10 @@
 package dev.prreview.review;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.prreview.agent.SubagentReview;
+import dev.prreview.finding.FindingFilter;
+import dev.prreview.platform.Platform;
 import dev.prreview.storage.JsonStore;
 import org.springframework.stereotype.Component;
 import java.io.IOException;
@@ -10,19 +14,52 @@ import java.util.*;
 
 @Component
 public class Archive {
-    public record Issue(String path,Integer line,List<String> files,String rule,String severity,String problem) {}
+    public record Issue(String path,Integer line,List<String> files,String rule,String severity,String problem,String evidence) {
+        public Issue(String path,Integer line,List<String> files,String rule,String severity,String problem) {
+            this(path,line,files,rule,severity,problem,null);
+        }
+    }
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
-                         int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded) {}
+                         int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
+                         Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents,String platform,String gitlabOrigin) {
+        public Record {
+            findings = findings == null ? List.of() : List.copyOf(findings);
+            discarded = discarded == null ? List.of() : List.copyOf(discarded);
+            ruleStats = ruleStats == null ? Map.of() : Map.copyOf(ruleStats);
+            subagents = subagents == null ? List.of() : List.copyOf(subagents);
+            platform = Platform.GITLAB.name().equals(platform) ? Platform.GITLAB.name() : Platform.GITHUB.name();
+        }
+        public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
+                      int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
+                      Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents) {
+            this(id,repository,number,head,status,startedAt,durationMs,modelCalls,findingCount,failure,findings,discarded,ruleStats,subagents,null,null);
+        }
+        public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
+                      int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
+                      Map<String,FindingFilter.RuleStat> ruleStats) {
+            this(id,repository,number,head,status,startedAt,durationMs,modelCalls,findingCount,failure,findings,discarded,ruleStats,List.of());
+        }
+        public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
+                      int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded) {
+            this(id,repository,number,head,status,startedAt,durationMs,modelCalls,findingCount,failure,findings,discarded,Map.of(),List.of());
+        }
+    }
     public record Published(String head,long id,Issue issue) {}
     public static class Session {
-        public String head,completedAt; public Long summaryId;
+        public String head,completedAt,targetBranch; public Long summaryId;
         public Map<String,Published> published=new LinkedHashMap<>();
         public List<Issue> previousPr=List.of();
     }
     private final JsonStore store;
     private final Path data;
     public Archive(Policy policy,ObjectMapper mapper){data=policy.data;store=new JsonStore(mapper);}
-    private Path session(Pull p){return data.resolve("sessions").resolve(p.repository()).resolve(p.number()+".json");}
+    private Path session(Pull p){
+        if (p.gitlabOrigin()!=null)
+            return data.resolve("sessions-gitlab-scoped").resolve(p.instanceId()).resolve(p.repository()).resolve(p.number()+".json");
+        String root=p.platform()==Platform.GITLAB?"sessions-gitlab":"sessions";
+        return data.resolve(root).resolve(p.repository()).resolve(p.number()+".json");
+    }
     public Session load(Pull p)throws IOException{return store.read(session(p),Session.class).orElseGet(Session::new);}
     public void save(Pull p,Session s)throws IOException{store.write(session(p),s);}
     public void expire(Pull p)throws IOException{Files.deleteIfExists(session(p));}
@@ -36,6 +73,19 @@ public class Archive {
         List<Record> all=new ArrayList<>();
         try(var stream=Files.newDirectoryStream(folder,"*.json")){for(Path p:stream)store.read(p,Record.class).ifPresent(all::add);}
         all.sort(Comparator.comparing(Record::startedAt).reversed());return all;
+    }
+    public Map<String,FindingFilter.RuleStat> ruleStats()throws IOException {
+        Map<String,int[]> sums=new LinkedHashMap<>();
+        for(Record r:list()) if(r.ruleStats()!=null) {
+            r.ruleStats().forEach((rule,stat)->{
+                int[] pair=sums.computeIfAbsent(rule,k->new int[2]);
+                pair[0]+=stat.triggered();
+                pair[1]+=stat.discarded();
+            });
+        }
+        Map<String,FindingFilter.RuleStat> result=new LinkedHashMap<>();
+        sums.forEach((rule,pair)->result.put(rule,new FindingFilter.RuleStat(pair[0],pair[1])));
+        return Collections.unmodifiableMap(result);
     }
     public void prune(int days)throws IOException{
         Path folder=data.resolve("reviews");if(!Files.isDirectory(folder))return;

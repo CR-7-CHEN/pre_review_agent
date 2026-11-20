@@ -1,23 +1,42 @@
 package dev.prreview.admin;
 
 import dev.prreview.agent.RuleWorkspace;
+import dev.prreview.finding.FindingFilter;
+import dev.prreview.review.Archive;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
 import java.nio.file.NoSuchFileException;
-import java.util.List;
+import java.util.*;
 
 @RestController
 @RequestMapping("/api/admin/rules")
 public class RuleController {
     public record Input(String content, String previousContent) {}
+    public record RuleView(String id, String content, int triggered, int discarded) {}
     private final RuleWorkspace rules;
-    public RuleController(RuleWorkspace rules) { this.rules = rules; }
+    private final Archive archive;
+
+    public RuleController(RuleWorkspace rules) { this(rules, null); }
+    @Autowired
+    public RuleController(RuleWorkspace rules, Archive archive) { this.rules = rules; this.archive = archive; }
 
     @GetMapping
-    public List<RuleWorkspace.Rule> list() throws IOException { return rules.list(); }
+    public List<RuleView> list() throws IOException {
+        Map<String, FindingFilter.RuleStat> stats = archive == null ? Map.of() : archive.ruleStats();
+        return rules.list().stream().map(r -> {
+            var stat = stats.getOrDefault(r.id(), new FindingFilter.RuleStat(0, 0));
+            return new RuleView(r.id(), r.content(), stat.triggered(), stat.discarded());
+        }).toList();
+    }
+
+    @GetMapping("/stats")
+    public Map<String, FindingFilter.RuleStat> stats() throws IOException {
+        return archive == null ? Map.of() : archive.ruleStats();
+    }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)

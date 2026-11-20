@@ -250,6 +250,10 @@ header {
   color: #d8b980;
   font-size: 12px;
 }
+.rule-stats {
+  color: #a4adb3;
+  font-size: 12px;
+}
 .rules-empty {
   color: #a4adb3;
   line-height: 1.8;
@@ -503,6 +507,27 @@ small.hint-success {
 .discarded li {
   padding: 4px 0;
   overflow-wrap: anywhere;
+}
+.subagents li.failed {
+  color: #e5a29b;
+}
+.subagents li.cancelled {
+  color: #d8b980;
+}
+.finding .evidence {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  background: #171b1f;
+  border: 1px solid #3a424a;
+  border-radius: 5px;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #d6dbe0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
 }
 .ant-drawer-content-wrapper {
   max-width: 100vw;

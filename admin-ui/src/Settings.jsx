@@ -138,6 +138,104 @@ export function GithubForm({ api, initial }) {
     </form>
   );
 }
+export function GitlabForm({ api, initial }) {
+  const [config, setConfig] = useState(initial),
+    [url, setUrl] = useState(''),
+    [token, setToken] = useState(''),
+    [secret, setSecret] = useState(''),
+    [reveal, setReveal] = useState(false);
+  const op = useSettings(api, '/api/admin/gitlab', (r) => {
+    setConfig(r);
+    setUrl('');
+    setToken('');
+    setSecret('');
+    setReveal(false);
+  });
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void op.run('save', {
+          url: url.trim(),
+          token: token.trim(),
+          webhookSecret: secret.trim(),
+        });
+      }}
+      onChange={op.clear}
+    >
+      <Field
+        id="gitlab-url"
+        label="GitLab 地址"
+        hint="留空保留当前地址。自建实例填写 HTTPS 根地址。更换实例时，请同时填写该实例的新令牌和新 Webhook Secret。"
+      >
+        <Input
+          id="gitlab-url"
+          aria-describedby="gitlab-url-hint"
+          type="url"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://gitlab.com"
+        />
+      </Field>
+      <Field
+        id="gitlab-token"
+        label="GitLab 令牌"
+        hintSuccess={config.tokenConfigured}
+        hint={
+          config.tokenConfigured
+            ? '已保存' + (config.tokenSuffix ? ' · 尾号 ' + config.tokenSuffix : '') + '。留空保留原令牌。'
+            : '个人或项目访问令牌（需 api 与 read_repository 权限）。保存后不再显示。'
+        }
+      >
+        <Input
+          id="gitlab-token"
+          aria-describedby="gitlab-token-hint"
+          type="password"
+          autoComplete="new-password"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          placeholder={config.tokenConfigured ? '输入新令牌以替换' : '输入 GitLab 令牌'}
+        />
+      </Field>
+      <Field
+        id="gitlab-webhook-secret"
+        label="Webhook Secret"
+        hintSuccess={config.secretConfigured}
+        hint={
+          config.secretConfigured
+            ? '已保存。留空保留原 Secret；更换后要同步改 GitLab webhook 里的 Secret token。'
+            : '8 位以上随机字符，与 GitLab webhook 的 Secret token 一致。可点“随机生成”并先复制。'
+        }
+      >
+        <Input
+          id="gitlab-webhook-secret"
+          aria-describedby="gitlab-webhook-secret-hint"
+          type={reveal ? 'text' : 'password'}
+          autoComplete="new-password"
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+          placeholder={config.secretConfigured ? '输入新 Secret 以替换' : '输入 Webhook Secret'}
+          addonAfter={
+            <Button
+              type="link"
+              size="small"
+              htmlType="button"
+              onClick={() => {
+                setSecret(randomSecret((bytes) => crypto.getRandomValues(bytes)));
+                setReveal(true);
+                op.clear();
+              }}
+            >
+              随机生成
+            </Button>
+          }
+        />
+      </Field>
+      <Buttons busy={op.busy} />
+      <Note value={op.note} />
+    </form>
+  );
+}
 export function ModelForm({ api, initial }) {
   const [model, setModel] = useState(initial),
     [key, setKey] = useState('');
@@ -376,8 +474,8 @@ export function RepositoryForm({ api, initial }) {
     >
       <Field
         id="repositories"
-        label="仓库全名（owner/repo，每行一个）"
-        hint={'已填写 ' + names.length + ' 个，最多 100 个。保存后下一次 PR 事件起生效。'}
+        label="仓库全名（GitHub：owner/repo；GitLab：gitlab:group/project，每行一个）"
+        hint={'已填写 ' + names.length + ' 个，最多 100 个。GitLab 支持多级子组；保存后下一次 PR/MR 事件起生效。'}
       >
         <Input.TextArea
           id="repositories"
@@ -385,7 +483,7 @@ export function RepositoryForm({ api, initial }) {
           rows={4}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={'your-name/your-repo\nyour-org/another-repo'}
+          placeholder={'your-org/your-repo\ngitlab:group/sub-group/project'}
         />
       </Field>
       <Buttons busy={op.busy} />

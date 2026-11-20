@@ -8,10 +8,22 @@ import java.util.regex.*;
 
 public final class FindingFilter {
     public record AcceptedLine(String key,LineFinding finding) {}
-    public record FilterResult(List<AcceptedLine> lines,List<PrFinding> prFindings,List<String> discarded) {}
+    public record RuleStat(int triggered,int discarded) {}
+    public record FilterResult(List<AcceptedLine> lines,List<PrFinding> prFindings,List<String> discarded,Map<String,RuleStat> ruleStats) {
+        public FilterResult {
+            lines = List.copyOf(lines);
+            prFindings = List.copyOf(prFindings);
+            discarded = List.copyOf(discarded);
+            ruleStats = ruleStats == null ? Map.of() : Map.copyOf(ruleStats);
+        }
+        public FilterResult(List<AcceptedLine> lines,List<PrFinding> prFindings,List<String> discarded) {
+            this(lines,prFindings,discarded,Map.of());
+        }
+    }
     private static final Set<String> SEVERITIES=Set.of("P0","P1","P2");
     private static final Set<String> RULES=Set.of("R1","R2","R3","R4","R5","R6");
     private static final Set<String> PR_RULES=Set.of("R3","R5","R6");
+    private static final Pattern SAFE_RULE_ID=Pattern.compile("(?:R[1-9][0-9]{0,8}|REPO:[A-Za-z0-9][A-Za-z0-9_-]{0,63})");
 
     public FilterResult filter(Findings input,List<ChangedFile> reviewDiff,List<ChangedFile> fullDiff,Set<String> publishedKeys,int commentLimit) {
         return filter(input,reviewDiff,fullDiff,publishedKeys,commentLimit,RULES);
@@ -22,6 +34,7 @@ public final class FindingFilter {
         List<AcceptedLine> lines=new ArrayList<>();
         List<PrFinding> prs=new ArrayList<>();
         List<String> discarded=new ArrayList<>();
+        Map<String,int[]> counts=new LinkedHashMap<>();
         Map<String,NavigableMap<Integer,String>> allowed=new HashMap<>();
         Map<String,ChangedFile> currentFiles=new HashMap<>();
         Map<String,Set<Integer>> currentRightLines=new HashMap<>();
@@ -32,42 +45,72 @@ public final class FindingFilter {
             if(!SafeFiles.sensitive(f.path()) && !SafeFiles.excluded(f.path())) currentFiles.put(f.path(),f);
             if(activeRules.contains("R2") && !"removed".equals(f.status()) && !"deleted".equals(f.status()) && SafeFiles.sensitive(f.path())) {
                 prs.add(new PrFinding("P0","R2",List.of(f.path()),"提交了疑似密钥文件","移除敏感文件，并根据实际暴露情况轮换凭据"));
+                recordStat(counts,"R2",true);
             }
         }
         for(ChangedFile f:reviewDiff) if(SafeFiles.validPath(f.path()) && !SafeFiles.sensitive(f.path()) && !SafeFiles.excluded(f.path()))
             allowed.put(f.path(),DiffLines.right(f.patch()));
         if(input==null || input.lineFindings()==null || input.prFindings()==null) {
             discarded.add("模型输出结构无效");
-            return new FilterResult(List.of(),List.copyOf(prs),List.copyOf(discarded));
+            return new FilterResult(List.of(),prs,discarded,toRuleStats(counts));
         }
         List<String> secrets=sensitiveFragments(input);
         for(LineFinding f:input.lineFindings()) {
-            if(!valid(f,activeRules)) { discarded.add("行级意见格式或规则无效"); continue; }
-            if(!scrub(f.path(),secrets).equals(f.path())) { discarded.add("行级定位含敏感信息"); continue; }
+            String ruleId=f==null?null:f.rule();
+            if(!valid(f,activeRules)) { discarded.add("行级意见格式或规则无效"); if(ruleId!=null && activeRules.contains(ruleId)) recordStat(counts,ruleId,false); continue; }
+            if(!scrub(f.path(),secrets).equals(f.path())) { discarded.add("行级定位含敏感信息"); recordStat(counts,ruleId,false); continue; }
             NavigableMap<Integer,String> code=allowed.get(f.path());
-            if(code==null || !code.containsKey(f.line())) { discarded.add("行级意见不在本次 Diff 内"); continue; }
+            if(code==null || !code.containsKey(f.line())) { discarded.add("行级意见不在本次 Diff 内"); recordStat(counts,ruleId,false); continue; }
             ChangedFile current=currentFiles.get(f.path());
             if(current==null || !currentRightLines.computeIfAbsent(f.path(),p->DiffLines.right(current.patch()).keySet()).contains(f.line())) {
-                discarded.add("位置不在当前 PR 可评论的 Diff 内"); continue;
+                discarded.add("位置不在当前 PR 可评论的 Diff 内"); recordStat(counts,ruleId,false); continue;
             }
             String near=String.join("\n",code.subMap(Math.max(1,f.line()-3),true,f.line()+3,true).values());
-            if(!near.contains(f.evidence().strip())) { discarded.add("行级意见证据不匹配"); continue; }
+            if(!near.contains(f.evidence().strip())) { discarded.add("行级意见证据不匹配"); recordStat(counts,ruleId,false); continue; }
             String key=key(f);
-            if(!seen.add(key)) { discarded.add("行级意见重复"); continue; }
-            if(commentLimit>0 && lines.size()>=commentLimit) { discarded.add("超过显式配置的评论条数上限"); continue; }
+            if(!seen.add(key)) { discarded.add("行级意见重复"); if(!publishedKeys.contains(key)) recordStat(counts,ruleId,false); continue; }
+            if(commentLimit>0 && lines.size()>=commentLimit) { discarded.add("超过显式配置的评论条数上限"); recordStat(counts,ruleId,false); continue; }
             String evidence="R2".equals(f.rule())?mask(f.evidence()):Credentials.redact(scrub(f.evidence(),secrets));
             String suggestion="R2".equals(f.rule())?"从代码和日志移除凭据，改用安全配置，并轮换已暴露凭据":Credentials.redact(scrub(f.suggestion(),secrets));
             lines.add(new AcceptedLine(key,new LineFinding(f.path(),f.line(),f.severity(),f.rule(),evidence,suggestion)));
+            recordStat(counts,ruleId,true);
         }
         Set<String> prSeen=new HashSet<>();
         for(PrFinding f:input.prFindings()) {
-            if(!valid(f,activeRules) || !fullPaths.containsAll(f.files()) || f.files().stream().anyMatch(p->!p.equals(scrub(p,secrets)))) { discarded.add("PR 级意见规则、文件或格式无效"); continue; }
+            String ruleId=f==null?null:f.rule();
+            if(!valid(f,activeRules) || !fullPaths.containsAll(f.files()) || f.files().stream().anyMatch(p->!p.equals(scrub(p,secrets)))) {
+                discarded.add("PR 级意见规则、文件或格式无效");
+                if(ruleId!=null && activeRules.contains(ruleId)) recordStat(counts,ruleId,false);
+                continue;
+            }
             var safe=new PrFinding(f.severity(),f.rule(),List.copyOf(f.files()),Credentials.redact(scrub(f.reason(),secrets)),Credentials.redact(scrub(f.suggestion(),secrets)));
             String key=hash(safe.toString());
-            if(prSeen.add(key)) prs.add(safe);
-            else discarded.add("本次 PR 级意见重复");
+            if(prSeen.add(key)) { prs.add(safe); recordStat(counts,ruleId,true); }
+            else { discarded.add("本次 PR 级意见重复"); recordStat(counts,ruleId,false); }
         }
-        return new FilterResult(List.copyOf(lines),List.copyOf(prs),List.copyOf(discarded));
+        return new FilterResult(lines,prs,discarded,toRuleStats(counts));
+    }
+
+    private static void recordStat(Map<String,int[]> counts,String rule,boolean accepted) {
+        if(rule==null || !SAFE_RULE_ID.matcher(rule).matches()) return;
+        int[] pair=counts.computeIfAbsent(rule,k->new int[2]);
+        pair[accepted?0:1]++;
+    }
+
+    private static Map<String,RuleStat> toRuleStats(Map<String,int[]> counts) {
+        Map<String,RuleStat> out=new LinkedHashMap<>();
+        counts.forEach((k,v)->out.put(k,new RuleStat(v[0],v[1])));
+        return out;
+    }
+
+    public static Map<String,RuleStat> mergeOutOfScope(Map<String,RuleStat> stats,Map<String,Integer> outOfScope,Set<String> activeRules) {
+        Map<String,RuleStat> merged=new LinkedHashMap<>(stats);
+        outOfScope.forEach((rule,count)->{
+            if(rule==null || !activeRules.contains(rule))return;
+            var current=merged.getOrDefault(rule,new RuleStat(0,0));
+            merged.put(rule,new RuleStat(current.triggered(),current.discarded()+count));
+        });
+        return merged;
     }
 
     private static boolean text(String s) { return s!=null && !s.isBlank() && s.length()<=32000; }

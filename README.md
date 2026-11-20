@@ -1,8 +1,8 @@
 # PR 评审助手
 
-GitHub PR 创建或更新后，助手用 AgentScope Java 2.0.4 的 HarnessAgent 读取改动，按管理页中保存的 Markdown 评审规范生成中文意见。行级意见经过位置、证据和去重校验才回写；PR 整体问题写进同一条持续更新的总结。只发评论，不修改仓库、审批或合并，也不执行待评仓库的脚本和测试。
+GitHub PR 或 GitLab MR 创建、更新后，助手用 AgentScope Java 2.0.4 的 HarnessAgent 与 Markdown 子智能体声明（安全、测试覆盖、风格与聚焦、仓库专属规则）并行读取改动，结合管理页全局规范与目标分支 `.pr-review/rules/*.md` 仓库专属规则生成中文意见。纯文档或纯配置改动自动跳过测试和风格子智能体；行级意见经过位置、证据和去重校验才回写；整体问题写进同一条持续更新的总结。只发评论，不修改仓库、审批或合并，也不执行待评仓库的脚本和测试。
 
-- [在 Linux 部署](docs/deployment.md)：Docker 单实例、HTTPS、环境变量、GitHub webhook 与通知。
+- [在 Linux 部署](docs/deployment.md)：Docker 单实例、HTTPS、环境变量、GitHub / GitLab webhook 与邮件通知。
 - [验收指南](docs/acceptance.md)：本地回归与真实环境验收的边界，含 V0 样本与 AC-01 至 AC-25 的核对方式。
 - [合成样本说明](src/test/resources/quality/README.md)：六类规则、干净对照、增量与提示词注入样本。
 
@@ -31,7 +31,7 @@ java -jar target/pr-review-agent-0.1.0.jar \
 
 ## 使用管理页
 
-在「评审规范 → 管理规则」中可以新增、编辑或删除规则。初始提供 R1 至 R6，自定义规则从 R7 起编号，可以写入业务约束、触发条件及例外。规则适用于所有已配置的评审仓库，每次评审开始时读取一次。保存规则不会重新触发已有 PR。删除所有规则后，新评审会记录「未配置评审规则」并跳过模型调用。
+在「评审规范 → 管理规则」中可以新增、编辑或删除全局规则（最多 20 条），并查看每条规则的触发数与被丢弃数。初始提供 R1 至 R6，自定义规则从 R7 起编号。各仓库还可在目标分支 `.pr-review/rules/*.md` 维护团队专属规则（须写明「判为问题」「不判为问题」「默认严重度（P0/P1/P2）」三项，缺项不加载并记录警告日志；评审时只读取目标分支已合并版本，防止 PR/MR 自带放行规则）。在「GitHub 接入」「GitLab 接入」中配置平台令牌与 Webhook Secret（加密存储，环境变量作为回退），在「评审仓库」中填写 GitHub 仓库（`owner/repo`）或 GitLab 仓库（`gitlab:group/project`，支持多级子组）。删除所有全局规则且仓库无专属规则时，新评审会记录「未配置评审规则」并跳过模型调用。
 
 通过部署域名的 HTTPS 根路径访问。登录后设置兼容 OpenAI Chat Completions 的模型服务根地址（例如 `https://api.example.org/v1`）、模型 ID、API Key，先测试连通再保存。不要在地址中嵌入密钥或附加 `/chat/completions`。更换服务或密钥会在下一次评审生效；留空保留已存密钥。
 

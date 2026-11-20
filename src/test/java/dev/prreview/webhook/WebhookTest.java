@@ -56,17 +56,17 @@ class WebhookTest {
         postEvent(body("owner/repo","labeled",false,false),"pull_request",200);
         verifyNoInteractions(queue);
         postEvent(body("owner/repo","ready_for_review",false,false),"pull_request",202);
-        verify(queue).enqueue(eq("fixture-delivery"),eq(new Pull("owner/repo",3,"a".repeat(40))),eq(false));
+        verify(queue).enqueue(eq("fixture-delivery"),eq(new Pull("owner/repo",3,"a".repeat(40))),eq(false),eq(false));
     }
     @Test void whitelistChangesFromAdminPageApplyWithoutRestart()throws Exception {
         postEvent(body("other/repo","opened",false,false),"pull_request",200);
         verifyNoInteractions(queue);
         settings.saveRepositories(new RepositoriesInput(List.of("owner/repo","Other/Repo")));
         postEvent(body("other/repo","opened",false,false),"pull_request",202);
-        verify(queue).enqueue(anyString(),eq(new Pull("other/repo",3,"a".repeat(40))),eq(false));
+        verify(queue).enqueue(anyString(),eq(new Pull("other/repo",3,"a".repeat(40))),eq(false),eq(false));
         settings.saveRepositories(new RepositoriesInput(List.of()));
         postEvent(body("owner/repo","opened",false,false),"pull_request",200);
-        verify(queue,times(1)).enqueue(anyString(),any(),anyBoolean());
+        verify(queue,times(1)).enqueue(anyString(),any(),anyBoolean(),anyBoolean());
     }
     @Test void secretChangedOnThePageAppliesWithoutRestart()throws Exception {
         String oldSecret=secret;
@@ -77,7 +77,7 @@ class WebhookTest {
         verifyNoInteractions(queue);
         mvc.perform(post("/webhook/github").header("X-Hub-Signature-256",sign("new-page-secret-value",text)).header("X-GitHub-Delivery","d-new")
             .header("X-GitHub-Event","pull_request").content(text)).andExpect(status().isAccepted());
-        verify(queue).enqueue(eq("d-new"),any(),eq(false));
+        verify(queue).enqueue(eq("d-new"),any(),eq(false),eq(false));
     }
     @Test void noSecretConfiguredRejectsEverythingAsNotConfigured()throws Exception {
         var empty=new SettingsService(java.nio.file.Files.createTempDirectory("webhook-empty"),Base64.getEncoder().encodeToString(new byte[32]),new JsonStore(new ObjectMapper()));
@@ -93,8 +93,16 @@ class WebhookTest {
         mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
         return "sha256="+HexFormat.of().formatHex(mac.doFinal(text.getBytes(StandardCharsets.UTF_8)));
     }
+    @Test void editedOnlyTriggersWhenTheBaseBranchChanged()throws Exception {
+        String titleEdit=body("owner/repo","edited",false,false).replaceFirst("\\}$",",\"changes\":{\"title\":{\"from\":\"old\"}}}");
+        postEvent(titleEdit,"pull_request",200);
+        verifyNoInteractions(queue);
+        String retarget=body("owner/repo","edited",false,false).replaceFirst("\\}$",",\"changes\":{\"base\":{\"ref\":{\"from\":\"main\"}}}}");
+        postEvent(retarget,"pull_request",202);
+        verify(queue).enqueue(anyString(),eq(new Pull("owner/repo",3,"a".repeat(40))),eq(false),eq(true));
+    }
     @Test void closeCancelsEvenWhenDraft()throws Exception {
         postEvent(body("owner/repo","closed",true,false),"pull_request",202);
-        verify(queue).enqueue(anyString(),any(),eq(true));
+        verify(queue).enqueue(anyString(),any(),eq(true),eq(false));
     }
 }

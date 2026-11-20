@@ -96,4 +96,17 @@ class FindingFilterTest {
         assertThat(result.prFindings()).hasSize(1);
         assertThat(result.toString()).doesNotContain(value);
     }
+
+    @Test void missingRuleInLineOrPrFindingIsDiscardedWithoutThrowing() {
+        var missingLine = new LineFinding(file.path(), 2, "P1", null, "throw new Error();", "缺少规则编号");
+        var validLine = line(2, "throw new Error();");
+        var missingPr = new PrFinding("P1", null, List.of(file.path()), "缺少规则编号", "补规则");
+        var validPr = new PrFinding("P1", "R5", List.of(file.path()), "缺少测试", "补测试");
+        var result = new FindingFilter().filter(
+            new Findings(List.of(missingLine, validLine), List.of(missingPr, validPr)),
+            List.of(file), List.of(file), Set.of(), 0);
+        assertThat(result.lines()).singleElement().satisfies(a -> assertThat(a.finding().rule()).isEqualTo("R1"));
+        assertThat(result.prFindings()).singleElement().satisfies(p -> assertThat(p.rule()).isEqualTo("R5"));
+        assertThat(result.discarded()).containsExactly("行级意见格式或规则无效", "PR 级意见规则、文件或格式无效");
+    }
 }

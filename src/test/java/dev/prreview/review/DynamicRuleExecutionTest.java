@@ -46,6 +46,21 @@ class DynamicRuleExecutionTest {
         assertThat(platform.summary).contains("未配置评审规则").doesNotContain("未发现不符合项");
         assertThat(messages).singleElement().asString().contains("未配置评审规则");
     }
+    @Test void noRulesReportsNoRulesEvenWhenModelIsNotConfigured()throws Exception {
+        var platform=new ReviewServiceTest.FakePlatform();var policy=policy();var mapper=new ObjectMapper();
+        var archive=new Archive(policy,mapper);
+        var settings=settings();
+        when(settings.modelSnapshot()).thenThrow(new AdminException("MODEL_NOT_CONFIGURED","尚未配置模型"));
+        var service=new ReviewService(policy,platform,settings,new NotificationService((n,s,t)->{}),archive,
+            (pull,base)->source(),(model,tools,session,previous,timeout,count)->new Findings(List.of(),List.of()));
+        deleteRules();
+        service.review(platform.pull,()->true);
+        verify(settings,never()).modelSnapshot();
+        assertThat(archive.list()).singleElement().satisfies(r->{
+            assertThat(r.status()).isEqualTo("FAILED");
+            assertThat(r.failure()).contains("未配置评审规则");
+        });
+    }
     @Test void redeliveryOfReviewedHeadKeepsItsSummaryAfterRulesAreDeleted()throws Exception {
         var platform=new ReviewServiceTest.FakePlatform();var policy=policy();
         var archive=new Archive(policy,new ObjectMapper());

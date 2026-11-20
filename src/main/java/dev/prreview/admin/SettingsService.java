@@ -3,6 +3,8 @@ package dev.prreview.admin;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.prreview.notify.NotificationSettings;
 import dev.prreview.notify.SmtpSettings;
+import dev.prreview.platform.Platform;
+import dev.prreview.review.Pull;
 import dev.prreview.storage.JsonStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
@@ -15,30 +17,42 @@ import java.util.regex.Pattern;
 
 @Service
 public class SettingsService {
+    private static final String DEFAULT_GITLAB_URL="https://gitlab.com";
     private final Path file;
     private final SecretCipher cipher;
     private final JsonStore store;
-    private final String envToken, envSecret;
+    private final String envToken, envSecret, envGitlabUrl, envGitlabToken, envGitlabSecret;
     private Stored stored;
     private static final int MAX_REPOSITORIES=100;
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}");
+    private static final Pattern GITLAB_REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
 
     @Autowired
     public SettingsService(Environment env,ObjectMapper mapper) {
         this(Path.of(env.getProperty("APP_DATA_DIR","./data")),env.getProperty("APP_MASTER_KEY"),
-            new JsonStore(mapper),env.getProperty("GITHUB_TOKEN",""),env.getProperty("GITHUB_WEBHOOK_SECRET",""));
+            new JsonStore(mapper),env.getProperty("GITHUB_TOKEN",""),env.getProperty("GITHUB_WEBHOOK_SECRET",""),
+            env.getProperty("GITLAB_URL",DEFAULT_GITLAB_URL),env.getProperty("GITLAB_TOKEN",""),env.getProperty("GITLAB_WEBHOOK_SECRET",""));
     }
     public SettingsService(Path directory,String key,JsonStore store) {
-        this(directory,key,store,"","");
+        this(directory,key,store,"","",DEFAULT_GITLAB_URL,"","");
     }
     public SettingsService(Path directory,String key,JsonStore store,String envToken,String envSecret) {
+        this(directory,key,store,envToken,envSecret,DEFAULT_GITLAB_URL,"","");
+    }
+    public SettingsService(Path directory,String key,JsonStore store,String envToken,String envSecret,
+                           String envGitlabUrl,String envGitlabToken,String envGitlabSecret) {
         this.file=directory.resolve("settings.json"); this.store=store; this.cipher=new SecretCipher(key);
         this.envToken=envToken==null?"":envToken.trim(); this.envSecret=blank(envSecret)?"":envSecret;
-        try { this.stored=store.read(file,Stored.class).orElse(new Stored("","","","NONE","",null,List.of(),"","")); }
+        this.envGitlabUrl=validGitlabUrl(envGitlabUrl);
+        this.envGitlabToken=envGitlabToken==null?"":envGitlabToken.trim();
+        this.envGitlabSecret=blank(envGitlabSecret)?"":envGitlabSecret;
+        try { this.stored=store.read(file,Stored.class).orElse(new Stored("","","","NONE","",null,List.of(),"","","","","")); }
         catch(IOException e) { throw new IllegalStateException("配置文件不可读取"); }
         cipher.decrypt(stored.apiKey,"model-key");
         cipher.decrypt(stored.githubToken,"github-token");
         cipher.decrypt(stored.webhookSecret,"github-secret");
+        cipher.decrypt(stored.gitlabToken,"gitlab-token");
+        cipher.decrypt(stored.gitlabWebhookSecret,"gitlab-secret");
         if(stored.smtp!=null)cipher.decrypt(stored.smtp.password(),"smtp-password");
     }
     public synchronized ModelView modelView() {
@@ -65,7 +79,8 @@ public class SettingsService {
     public synchronized ModelView saveModel(ModelInput input) {
         ModelSettings model=resolveModel(input);
         persist(new Stored(model.baseUrl(),model.modelId(),cipher.encrypt(model.apiKey(),"model-key"),
-            stored.method,stored.recipient,stored.smtp,stored.repositories,stored.githubToken,stored.webhookSecret));
+            stored.method,stored.recipient,stored.smtp,stored.repositories,stored.githubToken,stored.webhookSecret,
+            stored.gitlabUrl,stored.gitlabToken,stored.gitlabWebhookSecret));
         return modelView();
     }
     public synchronized String githubToken() {
@@ -90,8 +105,65 @@ public class SettingsService {
             throw invalid("Webhook Secret 需为 8 到 256 个字符，且不能含空格或换行");
         persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,stored.repositories,
             token==null?stored.githubToken:cipher.encrypt(token,"github-token"),
-            secret==null?stored.webhookSecret:cipher.encrypt(secret,"github-secret")));
+            secret==null?stored.webhookSecret:cipher.encrypt(secret,"github-secret"),
+            stored.gitlabUrl,stored.gitlabToken,stored.gitlabWebhookSecret));
         return githubView();
+    }
+    public synchronized String gitlabUrl() {
+        return blank(stored.gitlabUrl)?envGitlabUrl:validGitlabUrl(stored.gitlabUrl);
+    }
+    public synchronized String gitlabToken() {
+        String saved=cipher.decrypt(stored.gitlabToken,"gitlab-token");
+        return saved.isEmpty() && gitlabUrl().equals(envGitlabUrl)?envGitlabToken:saved;
+    }
+    public synchronized String gitlabWebhookSecret() {
+        String saved=cipher.decrypt(stored.gitlabWebhookSecret,"gitlab-secret");
+        return saved.isEmpty() && gitlabUrl().equals(envGitlabUrl)?envGitlabSecret:saved;
+    }
+    public record GitlabConnection(String origin, String token, String webhookSecret) {
+        @Override public String toString() { return "GitlabConnection[redacted]"; }
+        public void requireOrigin(Pull pull) {
+            if (!origin.equals(pull.gitlabOrigin()))
+                throw new GitlabInstanceChanged();
+        }
+    }
+    public static final class GitlabInstanceChanged extends IllegalStateException {
+        public GitlabInstanceChanged() { super("GitLab 实例已更换或任务缺少实例信息，请重新投递"); }
+    }
+    public synchronized GitlabConnection gitlabConnection() {
+        return new GitlabConnection(gitlabUrl(),gitlabToken(),gitlabWebhookSecret());
+    }
+    public synchronized GitlabView gitlabView() {
+        String token=gitlabToken();
+        return new GitlabView(gitlabUrl(),!token.isEmpty(),token.length()<=8?"":token.substring(token.length()-4),!gitlabWebhookSecret().isEmpty());
+    }
+    public synchronized GitlabView saveGitlab(GitlabInput input) {
+        if(input==null)throw invalid("请填写 GitLab 地址、令牌和 Webhook Secret");
+        String url=blank(input.url())?gitlabUrl():validGitlabUrl(input.url());
+        String token=blank(input.token())?null:input.token().trim();
+        String secret=blank(input.webhookSecret())?null:input.webhookSecret().trim();
+        if(!url.equals(gitlabUrl()) && (token==null || secret==null ||
+                token.equals(gitlabToken()) || secret.equals(gitlabWebhookSecret())))
+            throw invalid("更换 GitLab 实例时，请填写该实例的新令牌和新 Webhook Secret");
+        if(token!=null&&(token.length()>4096||token.chars().anyMatch(c->Character.isWhitespace(c)||Character.isISOControl(c))))
+            throw invalid("GitLab 令牌格式错误：不能含空格或换行，最长 4096 字符");
+        if(secret!=null&&(secret.length()<8||secret.length()>256||secret.chars().anyMatch(c->Character.isWhitespace(c)||Character.isISOControl(c))))
+            throw invalid("Webhook Secret 需为 8 到 256 个字符，且不能含空格或换行");
+        persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,stored.repositories,
+            stored.githubToken,stored.webhookSecret,url,
+            token==null?stored.gitlabToken:cipher.encrypt(token,"gitlab-token"),
+            secret==null?stored.gitlabWebhookSecret:cipher.encrypt(secret,"gitlab-secret")));
+        return gitlabView();
+    }
+    private static String validGitlabUrl(String raw) {
+        String cleaned=(blank(raw)?DEFAULT_GITLAB_URL:raw.trim()).replaceAll("/+$","");
+        URI endpoint=uri(cleaned);
+        if(!"https".equals(endpoint.getScheme())||endpoint.getHost()==null||endpoint.getUserInfo()!=null||
+            !endpoint.getPath().isEmpty()||endpoint.getQuery()!=null||endpoint.getFragment()!=null)
+            throw invalid("GitLab 地址必须为不含路径、凭据或查询参数的 HTTPS 根地址");
+        int port=endpoint.getPort();
+        if(port==0 || port>65535)throw invalid("GitLab 端口无效");
+        return "https://"+endpoint.getHost().toLowerCase(Locale.ROOT)+(port<0||port==443?"":":"+port);
     }
     private NotificationSettings.Method method() {
         return NotificationSettings.Method.from(stored.method);
@@ -124,11 +196,17 @@ public class SettingsService {
     public synchronized NotificationView saveNotification(NotificationInput input) {
         var settings=resolveNotification(input);
         persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,settings.method().name(),
-            settings.recipient(),encryptedSmtp(settings.smtp()),stored.repositories,stored.githubToken,stored.webhookSecret));
+            settings.recipient(),encryptedSmtp(settings.smtp()),stored.repositories,stored.githubToken,stored.webhookSecret,
+            stored.gitlabUrl,stored.gitlabToken,stored.gitlabWebhookSecret));
         return notificationView();
     }
     public synchronized Set<String> repositories() {
         return stored.repositories==null?Set.of():Set.copyOf(stored.repositories);
+    }
+    public static boolean allows(Set<String> allowed,Pull pull) {
+        if(allowed==null||pull==null)return false;
+        String repo=pull.repository().toLowerCase(Locale.ROOT);
+        return pull.platform()==Platform.GITLAB?allowed.contains("gitlab:"+repo):allowed.contains(repo);
     }
     public synchronized RepositoriesView repositoriesView() {
         return new RepositoriesView(stored.repositories==null?List.of():List.copyOf(stored.repositories));
@@ -139,13 +217,23 @@ public class SettingsService {
         for(String raw:input.repositories()) {
             String name=raw==null?"":raw.trim();
             if(name.isEmpty())continue;
-            if(!REPOSITORY.matcher(name).matches()||name.endsWith("/.")||name.endsWith("/.."))
-                throw invalid("仓库名格式不对："+(name.length()>100?name.substring(0,100)+"…":name)+"（应为 owner/repo）");
-            names.add(name.toLowerCase(Locale.ROOT));
+            String lower=name.toLowerCase(Locale.ROOT);
+            if(lower.startsWith("gitlab:")) {
+                String path=lower.substring(7);
+                if(path.length()>256||!GITLAB_REPOSITORY.matcher(path).matches()||
+                    Arrays.stream(path.split("/")).anyMatch(s->s.equals(".")||s.equals("..")))
+                    throw invalid("仓库名格式不对："+(name.length()>100?name.substring(0,100)+"…":name)+"（应为 gitlab:group/project）");
+                names.add("gitlab:"+path);
+                continue;
+            }
+            String gh=lower.startsWith("github:")?lower.substring(7):lower;
+            if(!REPOSITORY.matcher(gh).matches()||gh.endsWith("/.")||gh.endsWith("/.."))
+                throw invalid("仓库名格式不对："+(name.length()>100?name.substring(0,100)+"…":name)+"（应为 owner/repo 或 gitlab:group/project）");
+            names.add(gh);
         }
         if(names.size()>MAX_REPOSITORIES)throw invalid("最多添加 "+MAX_REPOSITORIES+" 个仓库");
         persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,List.copyOf(names),
-            stored.githubToken,stored.webhookSecret));
+            stored.githubToken,stored.webhookSecret,stored.gitlabUrl,stored.gitlabToken,stored.gitlabWebhookSecret));
         return repositoriesView();
     }
     private SmtpSettings resolveSmtp(SmtpInput input) {
@@ -193,6 +281,16 @@ public class SettingsService {
     public record StoredSmtp(String host,int port,String from,String username,String password,String security) {}
     public record RepositoriesView(List<String> repositories) {}
     public record GithubView(boolean tokenConfigured,String tokenSuffix,boolean secretConfigured) {}
+    public record GitlabView(String url,boolean tokenConfigured,String tokenSuffix,boolean secretConfigured) {}
     @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
-    public record Stored(String baseUrl,String modelId,String apiKey,String method,String recipient,StoredSmtp smtp,List<String> repositories,String githubToken,String webhookSecret) {}
+    public record Stored(String baseUrl,String modelId,String apiKey,String method,String recipient,StoredSmtp smtp,List<String> repositories,
+                         String githubToken,String webhookSecret,String gitlabUrl,String gitlabToken,String gitlabWebhookSecret) {
+        public Stored {
+            githubToken = githubToken == null ? "" : githubToken;
+            webhookSecret = webhookSecret == null ? "" : webhookSecret;
+            gitlabUrl = gitlabUrl == null ? "" : gitlabUrl;
+            gitlabToken = gitlabToken == null ? "" : gitlabToken;
+            gitlabWebhookSecret = gitlabWebhookSecret == null ? "" : gitlabWebhookSecret;
+        }
+    }
 }

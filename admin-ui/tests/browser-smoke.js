@@ -2,12 +2,13 @@ async page => {
   const assert = (condition, label) => { if (!condition) throw new Error(label); };
   const checkNoOverflow = async label => assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label);
   let signedIn = false, modelSaves=0, notices=0;
+  const platformSaves = [];
   const model = {baseUrl:'https://model.example.invalid/v1',modelId:'test-model',apiKeySuffix:'mple',configured:true};
   let channel = {method:'NONE',recipient:'',smtp:{host:'',port:587,from:'',username:'',security:'STARTTLS',passwordConfigured:false,configured:false}};
   const record = {id:'local-sample',repository:'example/review-sample',number:12,head:'123456789abcd',status:'SUCCESS',startedAt:'2026-11-16T12:01:00Z',durationMs:2100,modelCalls:2,findingCount:1,failure:null};
   await page.unroute('**/api/**');
   await page.route('**/api/**', async route => {
-    const path='/api/'+new URL(route.request().url()).pathname.split('/api/').pop();
+    const path='/api/'+route.request().url().split('/api/').pop().split('?')[0];
     const json=async(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
     if(path==='/api/auth/csrf')return json({token:'local-fixture',headerName:'x-csrf-token'});
     if(route.request().method()!=='GET')assert((await route.request().allHeaders())['x-csrf-token']==='local-fixture','CSRF 未发送');
@@ -25,7 +26,16 @@ async page => {
       if(route.request().method()==='PUT')channel={...channel,method:'EMAIL',recipient:'dev@example.invalid',smtp:{host:'smtp.example.invalid',port:587,from:'sender@example.invalid',username:'fixture',security:'STARTTLS',passwordConfigured:true,configured:true}};
       return json(channel);
     }
-    if(path==='/api/admin/github')return json({tokenConfigured:true,tokenSuffix:'wxyz',secretConfigured:true});
+    if (path === '/api/admin/github' || path === '/api/admin/gitlab') {
+      const platform = path.split('/').pop();
+      const config = platform === 'github'
+        ? {tokenConfigured:true,tokenSuffix:'wxyz',secretConfigured:true}
+        : {url:'https://gitlab.example.invalid',tokenConfigured:false,tokenSuffix:'',secretConfigured:false};
+      if (route.request().method() === 'PUT') {
+        platformSaves.push({ platform, body: route.request().postDataJSON() });
+      }
+      return json(config);
+    }
     if(path==='/api/admin/repositories')return json({repositories:['example/review-sample']});
     if(path==='/api/admin/reviews')return json({items:[record],total:1,page:1,size:10});
     if(path==='/api/admin/reviews/local-sample')return json({...record,findings:[{rule:'R5',severity:'P1',files:['src/sample.js'],problem:'分支缺少回归测试。'}],discarded:['证据与行号不匹配']});
@@ -42,11 +52,38 @@ async page => {
   const details = page.getByRole('dialog',{name:'评审详情'});
   await recordButton.waitFor();
   await page.screenshot({path:'output/playwright/desktop.png',fullPage:true,animations:'disabled'});
-  const githubPanel=page.getByRole('region',{name:'GitHub 接入'});
+  const accessPanel=page.getByRole('region',{name:'仓库接入'});
+  await accessPanel.waitFor({timeout:5000});
+  const githubTab=accessPanel.getByRole('tab',{name:'GitHub',exact:true});
+  const gitlabTab=accessPanel.getByRole('tab',{name:'GitLab',exact:true});
+  const githubPanel=accessPanel.getByRole('tabpanel',{name:'GitHub',exact:true});
+  const gitlabPanel=accessPanel.getByRole('tabpanel',{name:'GitLab',exact:true});
+  await githubPanel.waitFor();
+  assert(await gitlabPanel.isHidden(),'首次进入应显示 GitHub 表单');
   const generate=githubPanel.getByRole('button',{name:'随机生成'});
   await generate.focus();
   await page.keyboard.press('Enter');
-  assert(/^[0-9a-f]{64}$/.test(await githubPanel.getByLabel('Webhook Secret').inputValue()),'无法用键盘随机生成 Secret');
+  const githubSecret=await githubPanel.getByLabel('Webhook Secret').inputValue();
+  assert(/^[0-9a-f]{64}$/.test(githubSecret),'无法用键盘随机生成 Secret');
+  await gitlabTab.click();
+  const gitlabUrl=gitlabPanel.getByLabel('GitLab 地址');
+  assert(await gitlabUrl.inputValue()==='', 'GitLab 地址不应预填');
+  assert(await gitlabUrl.getAttribute('placeholder')==='https://gitlab.com', 'GitLab 地址缺少占位提示');
+  await gitlabPanel.getByLabel('GitLab 令牌').fill('gitlab-fixture-token');
+  assert(await githubPanel.isHidden(),'切换到 GitLab 后仍显示 GitHub 表单');
+  await githubTab.click();
+  assert(await githubPanel.getByLabel('Webhook Secret').inputValue()===githubSecret,'切换平台丢失 GitHub 草稿');
+  await githubPanel.getByRole('button',{name:'保存设置'}).click();
+  await githubPanel.getByRole('status').waitFor();
+  await gitlabTab.click();
+  assert(await gitlabPanel.getByLabel('GitLab 令牌').inputValue()==='gitlab-fixture-token','切换平台丢失 GitLab 草稿');
+  await gitlabPanel.getByRole('button',{name:'保存设置'}).click();
+  await gitlabPanel.getByRole('status').waitFor();
+  assert(platformSaves.map(({ platform }) => platform).join(',') === 'github,gitlab', '平台配置写入了错误的接口');
+  assert(platformSaves[0].body.webhookSecret === githubSecret, 'GitHub 未提交本平台的 Secret');
+  assert(platformSaves[1].body.token === 'gitlab-fixture-token', 'GitLab 未提交本平台的令牌');
+  assert(platformSaves[1].body.url === '', '留空时不应提交占位地址');
+  assert(await gitlabUrl.inputValue()==='', '保存后不应回填 GitLab 地址');
   assert(await page.getByLabel('SMTP 服务器').isEnabled(),'SMTP 首次配置不可用');
   const modelPanel=page.getByRole('region',{name:'模型配置'});
   await modelPanel.getByRole('button',{name:'测试连通'}).click();
@@ -66,7 +103,13 @@ async page => {
   await notificationPanel.getByText('设置已保存，下次评审生效。',{exact:true}).waitFor();
   assert((await page.getByLabel('密码或授权码',{exact:true}).inputValue())==='','SMTP 密码保存后回显');
   assert(await page.getByRole('radio',{name:/GitHub/}).count()===0,'仍显示 GitHub 通知选项');
-  await page.setViewportSize({width:375,height:812}); await checkNoOverflow('工作区横向溢出');
+  await page.setViewportSize({width:375,height:812});
+  await githubTab.click();
+  await githubPanel.getByLabel('GitHub 令牌').waitFor();
+  await checkNoOverflow('GitHub 工作区横向溢出');
+  await gitlabTab.click();
+  await gitlabPanel.getByLabel('GitLab 地址').waitFor();
+  await checkNoOverflow('GitLab 工作区横向溢出');
   await page.screenshot({path:'output/playwright/mobile.png',fullPage:true,animations:'disabled'});
   await recordButton.click();
   await page.getByText('证据与行号不匹配').waitFor();await page.getByText('分支缺少回归测试。').waitFor();
@@ -82,5 +125,5 @@ async page => {
   await page.getByRole('heading',{name:'登录管理台'}).waitFor();
   assert(!(await page.locator('.workspace').count()),'退出后工作区仍显示');
   await checkNoOverflow('窄屏登录横向溢出');
-  return 'PASS 登录／退出、CSRF、保存与失败探测、邮件可配置、测试通知、密钥留空、记录详情、375px 无页面溢出';
+  return 'PASS 登录／退出、CSRF、平台切换保留草稿并独立保存、模型失败探测、邮件配置与测试、记录详情、375px 无页面溢出';
 }

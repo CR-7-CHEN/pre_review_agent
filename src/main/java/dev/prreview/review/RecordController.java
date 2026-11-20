@@ -25,6 +25,8 @@ public class RecordController {
             .map(r->{
                 Map<String,Object> item=new LinkedHashMap<>();
                 item.put("id",r.id());item.put("repository",r.repository());item.put("number",r.number());item.put("head",r.head());
+                item.put("platform",r.platform());
+                if(r.gitlabOrigin()!=null)item.put("gitlabOrigin",r.gitlabOrigin());
                 item.put("status",r.status());item.put("startedAt",r.startedAt());item.put("durationMs",r.durationMs());
                 item.put("modelCalls",r.modelCalls());item.put("findingCount",r.findingCount());item.put("failure",r.failure());
                 return item;
