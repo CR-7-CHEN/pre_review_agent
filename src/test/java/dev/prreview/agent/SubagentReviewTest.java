@@ -201,7 +201,7 @@ class SubagentReviewTest {
     }
 
     @Test @org.junit.jupiter.api.Timeout(4)
-    void earlyFailureInLaterSubagentFailsFastAndCancelsSiblings() throws Exception {
+    void fatalAuthFailureInOneSubagentFailsFastAndCancelsSiblings() throws Exception {
         Path code = Files.createDirectories(dir.resolve("failfast-code"));
         Files.writeString(code.resolve("Main.java"), "class Main {}\n");
         var workspace = new RuleWorkspace(dir);
@@ -222,7 +222,7 @@ class SubagentReviewTest {
                     }
                     if (allText.contains("[R1]")) {
                         try { slowStarted.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
-                        return Flux.error(new IllegalStateException("style boom"));
+                        return Flux.error(new SubagentFailureRecordTest.HttpFailure(401));
                     }
                     return Flux.just(ChatResponse.builder().id("ok").content(List.<ContentBlock>of(
                         TextBlock.builder().text("{\"lineFindings\":[],\"prFindings\":[]}").build())).build());
@@ -233,10 +233,47 @@ class SubagentReviewTest {
         long startMs = System.currentTimeMillis();
         assertThatThrownBy(() -> new SubagentReview(mapper).run(model, tools, dir, workspace.subagentsDirectory(),
             workspace.snapshot(), changed, "owner/repo#5", Map.of(), 4, Duration.ofSeconds(10), new AtomicInteger(), new InMemoryAgentStateStore()))
-            .isInstanceOf(Exception.class);
+            .isInstanceOf(SubagentReview.Failed.class)
+            .hasMessageContaining("模型认证失败");
         long elapsedMs = System.currentTimeMillis() - startMs;
         assertThat(elapsedMs).isLessThan(3000L);
         assertThat(slowInterrupted.await(2, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test void recoverableFailureInOneSubagentDegradesAndKeepsCompletedSubagentFindings() throws Exception {
+        Path code = Files.createDirectories(dir.resolve("degrade-code"));
+        Files.writeString(code.resolve("Main.java"), "class Main {\n  String k = \"secret_value_12345\";\n}\n");
+        var workspace = new RuleWorkspace(dir);
+        var changed = List.of(new ChangedFile("Main.java", "added",
+            "@@ -0,0 +1,3 @@\n+class Main {\n+  String k = \"secret_value_12345\";\n+}\n", 3, 0));
+        var tools = new ReviewTools(new SafeFiles(code, 8000, 20), Map.of(), changed, changed, 8000);
+        Model model = new Model() {
+            public String getModelName() { return "fixture"; }
+            public Flux<ChatResponse> stream(List<Msg> msgs, List<ToolSchema> schema, GenerateOptions opts) {
+                String allText = String.join("\n", msgs.stream().map(Msg::getTextContent).filter(Objects::nonNull).toList());
+                if (allText.contains("[R2]")) {
+                    return Flux.just(ChatResponse.builder().id("sec").content(List.<ContentBlock>of(
+                        TextBlock.builder().text("{\"lineFindings\":[{\"path\":\"Main.java\",\"line\":2,\"severity\":\"P0\",\"rule\":\"R2\",\"evidence\":\"String k = \\\"secret_value_12345\\\";\",\"suggestion\":\"移除密钥\"}],\"prFindings\":[]}").build())).build());
+                }
+                if (allText.contains("[R5]")) {
+                    return Flux.just(ChatResponse.builder().id("test").content(List.<ContentBlock>of(
+                        TextBlock.builder().text("{\"lineFindings\":[],\"prFindings\":[{\"severity\":\"P1\",\"rule\":\"R5\",\"files\":[\"Main.java\"],\"reason\":\"缺少测试\",\"suggestion\":\"补测试\"}]}").build())).build());
+                }
+                return Flux.just(ChatResponse.builder().id("style-tool").content(List.<ContentBlock>of(
+                    ToolUseBlock.builder().id("t1").name("list_changed_files").input(Map.of()).content("{}").build())).build());
+            }
+        };
+
+        var run = new SubagentReview(mapper).run(model, tools, dir, workspace.subagentsDirectory(),
+            workspace.snapshot(), changed, "owner/repo#11", Map.of(), 1, Duration.ofSeconds(5), new AtomicInteger(), new InMemoryAgentStateStore());
+        assertThat(run.isPartial()).isTrue();
+        assertThat(run.partialFailure()).contains("部分子智能体未完成").contains("风格与聚焦").contains("模型轮数已达上限");
+        assertThat(run.findings().lineFindings()).extracting(LineFinding::rule).containsExactly("R2");
+        assertThat(run.findings().prFindings()).extracting(PrFinding::rule).containsExactly("R5");
+        assertThat(run.metrics()).filteredOn(m -> m.name().equals("style")).singleElement()
+            .satisfies(m -> assertThat(m.status()).isEqualTo("FAILED"));
+        assertThat(run.metrics()).filteredOn(m -> m.name().equals("security")).singleElement()
+            .satisfies(m -> assertThat(m.status()).isEqualTo("SUCCESS"));
     }
 
     @Test void missingSubagentDeclarationWithAssignedRulesFailsInsteadOfDroppingRules() throws Exception {

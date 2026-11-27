@@ -12,9 +12,10 @@ import {
   subagentLine,
 } from './findings.js';
 const PAGE_SIZE = 10;
-const labels = { SUCCESS: '评审完成', FAILED: '评审失败', CANCELLED: '已取消' };
+const labels = { SUCCESS: '评审完成', PARTIAL: '部分完成', FAILED: '评审失败', CANCELLED: '已取消' };
 const statusClass = {
   SUCCESS: 'success',
+  PARTIAL: 'warning',
   FAILED: 'danger',
   CANCELLED: 'muted',
 };
@@ -82,7 +83,7 @@ function Details({ api, id }) {
             {r.failure && (
               <div
                 className={
-                  'feedback ' + (r.status === 'SUCCESS' ? 'warning' : 'error')
+                  'feedback ' + (r.status === 'SUCCESS' || r.status === 'PARTIAL' ? 'warning' : 'error')
                 }
                 role="alert"
               >
@@ -111,7 +112,9 @@ function Details({ api, id }) {
               <p className="sub empty-note">
                 {r.status === 'SUCCESS'
                   ? '未发现不符合项。'
-                  : '本次没有已发布的意见。'}
+                  : r.status === 'PARTIAL'
+                    ? '已完成维度未发现不符合项。'
+                    : '本次没有已发布的意见。'}
               </p>
             )}
             <div className="section-head">

@@ -52,7 +52,7 @@ public class ModelReview {
                 wantsTool.set(false);
                 return gate.call(()->delegate.stream(msgs,schema,options))
                     .doOnNext(r->{if(r.getContent()!=null&&r.getContent().stream().anyMatch(b->b instanceof ToolUseBlock))wantsTool.set(true);})
-                    .onErrorMap(error->error instanceof ModelFailure?error:new ModelFailure(requestFailure(error)));
+                    .onErrorMap(error->error instanceof ModelFailure?error:requestFailure(error));
             }
         };
         Toolkit toolkit=new Toolkit();toolkit.registerTool(tools);
@@ -94,27 +94,31 @@ public class ModelReview {
         }
     }
     /** 失败原因类别：消息由本服务生成，不含模型返回正文和凭据，可写入评审记录。 */
+    /** global 为 true 表示配置或鉴权类错误，会影响全部子智能体（SUB-07 整次失败）。 */
     public static final class ModelFailure extends IllegalStateException {
-        public ModelFailure(String message){super(message);}
-        public ModelFailure(String message,Throwable cause){super(message,cause);}
+        private final boolean global;
+        public ModelFailure(String message){this(message,false);}
+        public ModelFailure(String message,boolean global){super(message);this.global=global;}
+        public ModelFailure(String message,Throwable cause){super(message,cause);this.global=false;}
+        public boolean global(){return global;}
     }
     static String roundLimit(int maxRounds){return "模型轮数已达上限（"+maxRounds+" 轮），未产出有效结果";}
-    static String requestFailure(Throwable error) {
+    static ModelFailure requestFailure(Throwable error) {
         for(Throwable t=error;t!=null;t=t.getCause()==t?null:t.getCause()) {
             if(t instanceof ModelHttpException http&&http.getStatusCode()!=null) {
                 int s=http.getStatusCode();
-                if(s==429)return "模型服务限流（429）";
-                if(s==401||s==403)return "模型认证失败或无权限（"+s+"）";
-                if(s==404)return "模型地址或模型 ID 不存在（404）";
-                if(s>=500)return "模型服务错误（"+s+"）";
-                return "模型拒绝了请求（"+s+"）";
+                if(s==429)return new ModelFailure("模型服务限流（429）");
+                if(s==401||s==403)return new ModelFailure("模型认证失败或无权限（"+s+"）",true);
+                if(s==404)return new ModelFailure("模型地址或模型 ID 不存在（404）",true);
+                if(s>=500)return new ModelFailure("模型服务错误（"+s+"）");
+                return new ModelFailure("模型拒绝了请求（"+s+"）");
             }
             if(t instanceof java.net.ConnectException||t instanceof java.net.UnknownHostException||
-               t instanceof java.net.http.HttpConnectTimeoutException)return "无法连接模型服务";
+               t instanceof java.net.http.HttpConnectTimeoutException)return new ModelFailure("无法连接模型服务",true);
             if(t instanceof TimeoutException||t instanceof java.net.SocketTimeoutException||
-               t instanceof java.net.http.HttpTimeoutException)return "模型请求超时";
+               t instanceof java.net.http.HttpTimeoutException)return new ModelFailure("模型请求超时");
         }
-        return "模型请求失败";
+        return new ModelFailure("模型请求失败");
     }
     private static final Pattern FENCED=Pattern.compile("\\A\\s*```(?:json)?[ \\t]*\\R(.*)\\R[ \\t]*```\\s*\\z",Pattern.DOTALL|Pattern.CASE_INSENSITIVE);
     static String withoutFence(String text) {

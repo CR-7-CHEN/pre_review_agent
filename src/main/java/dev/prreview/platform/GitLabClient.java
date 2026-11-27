@@ -264,8 +264,7 @@ public class GitLabClient implements PlatformClient {
         } else {
             resolvedOldLine = oldLine;
         }
-        String body = "<!-- pr-review-agent:" + key + " -->\n**[" + f.severity() + "][" + f.rule() + "]** "
-            + f.suggestion() + "\n\n证据：\n\n" + f.evidence();
+        String body = PlatformClient.inlineComment(f, key);
         Map<String, Object> position = new LinkedHashMap<>();
         position.put("position_type", "text");
         position.put("base_sha", refs.baseSha());

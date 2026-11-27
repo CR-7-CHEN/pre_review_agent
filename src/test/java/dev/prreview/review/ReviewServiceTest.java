@@ -206,6 +206,285 @@ class ReviewServiceTest {
         assertThat(platform.oldLines).containsExactly(null,2);
         assertThat(archive.list()).singleElement().satisfies(r->assertThat(r.platform()).isEqualTo("GITHUB"));
     }
+    @Test void incrementalFailurePreservesPreviousSummaryWithoutNestingAcrossConsecutiveFailures()throws Exception {
+        String commit1="a".repeat(40),commit2="b".repeat(40),commit3="c".repeat(40),commit4="d".repeat(40);
+        full=List.of(file(1));
+        response=new Findings(List.of(),List.of(new PrFinding("P1","R5",List.of("src/a.java"),"新增分支缺少测试","补充单元测试")));
+        service.review(platform.pull,()->true);
+        assertThat(platform.summary).contains("新增分支缺少测试").contains("补充单元测试");
+
+        platform.pull=new Pull("owner/repo",3,commit2);
+        engineError=new IllegalStateException("rate limited");
+        service.review(platform.pull,()->true);
+        assertThat(platform.summary).contains("评审未完成").contains(commit2)
+            .contains("最近一次已完成评审的总结").contains(commit1)
+            .contains("[P1][R5]").contains("新增分支缺少测试").contains("补充单元测试");
+
+        platform.pull=new Pull("owner/repo",3,commit3);
+        service.review(platform.pull,()->true);
+        assertThat(platform.summary).contains(commit3).contains("新增分支缺少测试");
+        assertThat(platform.summary.split("评审未完成",-1)).hasSize(2);
+
+        platform.pull=new Pull("owner/repo",3,commit4);
+        engineError=null;
+        response=new Findings(List.of(),List.of());
+        service.review(platform.pull,()->true);
+        assertThat(platform.summary).doesNotContain("评审未完成").doesNotContain("[R5]").contains(commit4);
+    }
+    @Test void incrementalFailureFallsBackToPreviousPrIssuesForLegacySession()throws Exception {
+        String oldHead="a".repeat(40),nextHead="b".repeat(40);
+        var legacy=new Archive.Session();
+        legacy.head=oldHead;legacy.targetBranch="main";legacy.summaryId=5L;
+        legacy.previousPr=List.of(new Archive.Issue(null,null,List.of("src/a.java"),"R5","P1","新增分支缺少测试"));
+        archive.save(platform.pull,legacy);
+        platform.pull=new Pull("owner/repo",3,nextHead);
+        engineError=new IllegalStateException("timeout");
+        service.review(platform.pull,()->true);
+        assertThat(platform.summary).contains("评审未完成").contains(nextHead)
+            .contains("最近一次已完成评审的 PR 级意见").contains(oldHead)
+            .contains("[P1][R5] 新增分支缺少测试").contains("src/a.java");
+    }
+    @Test void batchCapablePlatformPublishesAllLinesInOneBatchWithSingleOpenCheck()throws Exception {
+        var batchPlatform=new FakePlatform() {
+            int infoCalls;
+            List<Integer> batchSizes=new ArrayList<>();
+            @Override public Info info(Pull p){infoCalls++;return super.info(p);}
+            @Override public int linePublishBatchSize(Pull p){return 50;}
+            @Override public void publishLines(Pull p,List<LineComment> comments,PublishedCallback onPublished)throws Exception {
+                batchSizes.add(comments.size());
+                super.publishLines(p,comments,onPublished);
+            }
+        };
+        var batchService=new ReviewService(policy,batchPlatform,settings,new NotificationService((n,s,t)->{}),archive,
+            (pull,base)->new ReviewSource(){
+                public Path root(){return dir;}
+                public String mergeBase(String b,String h){return b;}
+                public boolean ancestor(String older,String h){return older!=null;}
+                public List<ChangedFile> diff(String b,String h,int max){return full;}
+                public void export(String h){}
+                public Map<String,String> skipped(){return Map.of();}
+                public void close(){}
+            },(model,tools,session,previous,timeout,calls)->response);
+        full=List.of(file(20));response=new Findings(lines(20),List.of());
+        batchService.review(batchPlatform.pull,()->true);
+        assertThat(batchPlatform.lines).hasSize(20);
+        assertThat(batchPlatform.batchSizes).containsExactly(20);
+        assertThat(batchPlatform.infoCalls).isEqualTo(3); // awaitDiffInfo + 1 batch assertOpen + summary assertOpen
+    }
+    @Test void partialSubagentDegradationPublishesCompletedFindingsAndAllowsRetryWithoutDuplicating()throws Exception {
+        String code1="String key = \"fixture-secret-123456\";",code2="catch (Exception ignored) {}";
+        full=List.of(new ChangedFile("src/a.java","added","@@ -0,0 +1,2 @@\n+"+code1+"\n+"+code2+"\n",2,0));
+        AtomicInteger runCount=new AtomicInteger();
+        var partialService=new ReviewService(policy,platform,settings,new NotificationService((n,s,t)->messages.add(t)),archive,
+            new dev.prreview.agent.RuleWorkspace(policy.data),
+            (pull,base)->new ReviewSource(){
+                public Path root(){return dir;}
+                public String mergeBase(String b,String h){return b;}
+                public boolean ancestor(String older,String h){return older!=null;}
+                public List<ChangedFile> diff(String b,String h,int max){return full;}
+                public void export(String h){}
+                public Map<String,String> skipped(){return Map.of();}
+                public void close(){}
+            },(rules,reviewable,model,tools,session,previous,timeout,calls,expired)->{
+                calls.addAndGet(2);
+                if(runCount.incrementAndGet()==1) {
+                    var metrics=List.of(
+                        new dev.prreview.agent.SubagentReview.SubagentMetric("security",false,"",500,1,1,"SUCCESS",null),
+                        new dev.prreview.agent.SubagentReview.SubagentMetric("testing",false,"",600,1,1,"SUCCESS",null),
+                        new dev.prreview.agent.SubagentReview.SubagentMetric("style",false,"",1200,12,0,"FAILED","模型轮数已达上限（12 轮），未产出有效结果"));
+                    return new dev.prreview.agent.SubagentReview.Result(
+                        new Findings(List.of(new LineFinding("src/a.java",1,"P0","R2",code1,"移除密钥")),
+                            List.of(new PrFinding("P1","R5",List.of("src/a.java"),"缺少测试","补测试"))),
+                        metrics,List.of(),Map.of(),"部分子智能体未完成：风格与聚焦（模型轮数已达上限（12 轮），未产出有效结果）");
+                }
+                var metrics=List.of(
+                    new dev.prreview.agent.SubagentReview.SubagentMetric("security",false,"",300,1,1,"SUCCESS",null),
+                    new dev.prreview.agent.SubagentReview.SubagentMetric("testing",false,"",300,1,1,"SUCCESS",null),
+                    new dev.prreview.agent.SubagentReview.SubagentMetric("style",false,"",400,1,1,"SUCCESS",null));
+                return new dev.prreview.agent.SubagentReview.Result(
+                    new Findings(List.of(new LineFinding("src/a.java",1,"P0","R2",code1,"移除密钥"),
+                        new LineFinding("src/a.java",2,"P1","R1",code2,"不要吞掉异常")),
+                        List.of(new PrFinding("P1","R5",List.of("src/a.java"),"缺少测试","补测试"))),
+                    metrics);
+            });
+
+        partialService.review(platform.pull,()->true);
+        assertThat(platform.lines).hasSize(1);
+        assertThat(platform.summary).contains("评审部分完成").contains("未完成的评审维度").contains("风格与聚焦").contains("[P1][R5]");
+        assertThat(archive.load(platform.pull).head).isNull();
+        assertThat(archive.load(platform.pull).published).hasSize(1);
+        assertThat(archive.list().get(0).status()).isEqualTo("PARTIAL");
+        assertThat(messages.get(0)).contains("评审部分完成").contains("部分子智能体未完成：风格与聚焦");
+
+        partialService.review(platform.pull,()->true);
+        assertThat(runCount.get()).isEqualTo(2);
+        assertThat(platform.lines).hasSize(2);
+        assertThat(platform.summary).contains("评审完成").doesNotContain("评审部分完成").contains("[P1][R5]");
+        assertThat(archive.load(platform.pull).head).isEqualTo(platform.pull.head());
+        assertThat(archive.list().get(0).status()).isEqualTo("SUCCESS");
+    }
+    @Test void partialDegradationOnIncrementalCommitPreservesPreviousSummaryAndRealPublishError()throws Exception {
+        String code="catch (Exception ignored) {}";
+        full=List.of(new ChangedFile("src/a.java","added","@@ -0,0 +1 @@\n+"+code+"\n",1,0));
+        AtomicInteger step=new AtomicInteger();
+        var failingPublish=new FakePlatform() {
+            boolean rejectPublish;
+            @Override public long publishLine(Pull p,LineFinding f,String key,Integer oldLine) {
+                if(rejectPublish)throw new GitHubClient.PlatformException(403);
+                return super.publishLine(p,f,key,oldLine);
+            }
+        };
+        var partialService=new ReviewService(policy,failingPublish,settings,new NotificationService((n,s,t)->messages.add(t)),archive,
+            new dev.prreview.agent.RuleWorkspace(policy.data),
+            (pull,base)->new ReviewSource(){
+                public Path root(){return dir;}
+                public String mergeBase(String b,String h){return b;}
+                public boolean ancestor(String older,String h){return older!=null;}
+                public List<ChangedFile> diff(String b,String h,int max){return full;}
+                public void export(String h){}
+                public Map<String,String> skipped(){return Map.of();}
+                public void close(){}
+            },(rules,reviewable,model,tools,session,previous,timeout,calls,expired)->{
+                int n=step.incrementAndGet();
+                if(n==1) {
+                    return new dev.prreview.agent.SubagentReview.Result(
+                        new Findings(List.of(),List.of(new PrFinding("P1","R5",List.of("src/a.java"),"新增分支缺少测试","补充单测"))),
+                        List.of(new dev.prreview.agent.SubagentReview.SubagentMetric("testing",false,"",100,1,1,"SUCCESS",null)));
+                }
+                return new dev.prreview.agent.SubagentReview.Result(
+                    new Findings(List.of(),List.of()),
+                    List.of(
+                        new dev.prreview.agent.SubagentReview.SubagentMetric("security",false,"",100,1,0,"SUCCESS",null),
+                        new dev.prreview.agent.SubagentReview.SubagentMetric("testing",false,"",200,1,0,"FAILED","模型服务限流（429）")),
+                    List.of(),Map.of(),"部分子智能体未完成：测试覆盖（模型服务限流（429））");
+            });
+
+        partialService.review(failingPublish.pull,()->true);
+        assertThat(failingPublish.summary).contains("新增分支缺少测试");
+
+        failingPublish.pull=new Pull("owner/repo",3,"b".repeat(40));
+        partialService.review(failingPublish.pull,()->true);
+        assertThat(failingPublish.summary)
+            .contains("评审部分完成")
+            .contains("未完成的评审维度")
+            .contains("测试覆盖：模型服务限流（429）")
+            .contains("最近一次已完成评审的总结")
+            .contains("新增分支缺少测试");
+
+        // 使用 1 秒超时策略触发真实定时器到期后降级发布，确认 403 不会被误报为超时
+        var timedPolicy=new Policy(new MockEnvironment().withProperty("APP_DATA_DIR",dir.toString())
+            .withProperty("GITHUB_TOKEN","fixture").withProperty("GITHUB_WEBHOOK_SECRET","fixture")
+            .withProperty("REVIEW_TIMEOUT_SECONDS","1"));
+        failingPublish.rejectPublish=true;
+        failingPublish.pull=new Pull("owner/repo",3,"c".repeat(40));
+        var timedService=new ReviewService(timedPolicy,failingPublish,settings,new NotificationService((n,s,t)->messages.add(t)),archive,
+            new dev.prreview.agent.RuleWorkspace(timedPolicy.data),
+            (pull,base)->new ReviewSource(){
+                public Path root(){return dir;}
+                public String mergeBase(String b,String h){return b;}
+                public boolean ancestor(String older,String h){return older!=null;}
+                public List<ChangedFile> diff(String b,String h,int max){return full;}
+                public void export(String h){}
+                public Map<String,String> skipped(){return Map.of();}
+                public void close(){}
+            },(rules,reviewable,model,tools,session,previous,timeout,calls,expired)->{
+                long until=System.currentTimeMillis()+2500;
+                while(!expired.getAsBoolean()&&System.currentTimeMillis()<until) {
+                    try{Thread.sleep(20);}catch(InterruptedException ignored){}
+                }
+                return new dev.prreview.agent.SubagentReview.Result(
+                    new Findings(List.of(new LineFinding("src/a.java",1,"P1","R1",code,"不要吞异常")),List.of()),
+                    List.of(
+                        new dev.prreview.agent.SubagentReview.SubagentMetric("style",false,"",100,1,1,"SUCCESS",null),
+                        new dev.prreview.agent.SubagentReview.SubagentMetric("testing",false,"",1000,1,0,"FAILED","超时（超过整次评审的总时限仍未完成）")),
+                    List.of(),Map.of(),"部分子智能体未完成：测试覆盖（超时（超过整次评审的总时限仍未完成））");
+            });
+        timedService.review(failingPublish.pull,()->true);
+        assertThat(archive.list().get(0)).satisfies(r->{
+            assertThat(r.status()).isEqualTo("FAILED");
+            assertThat(r.failure()).contains("403").doesNotContain("评审超时");
+        });
+    }
+    Policy timedPolicy(String seconds,String grace) {
+        var env=new MockEnvironment().withProperty("APP_DATA_DIR",dir.toString())
+            .withProperty("GITHUB_TOKEN","fixture").withProperty("GITHUB_WEBHOOK_SECRET","fixture")
+            .withProperty("REVIEW_TIMEOUT_SECONDS",seconds);
+        if(grace!=null)env.withProperty("REVIEW_PUBLISH_GRACE_SECONDS",grace);
+        return new Policy(env);
+    }
+    ReviewService timedService(Policy timed,PlatformClient target,ReviewService.SubagentEngine engine)throws Exception {
+        return new ReviewService(timed,target,settings,new NotificationService((n,s,t)->messages.add(t)),archive,
+            new dev.prreview.agent.RuleWorkspace(timed.data),
+            (pull,base)->new ReviewSource(){
+                public Path root(){return dir;}
+                public String mergeBase(String b,String h){return b;}
+                public boolean ancestor(String older,String h){return older!=null;}
+                public List<ChangedFile> diff(String b,String h,int max){return full;}
+                public void export(String h){}
+                public Map<String,String> skipped(){return Map.of();}
+                public void close(){}
+            },engine);
+    }
+    static void waitUntilExpired(java.util.function.BooleanSupplier expired) {
+        long until=System.currentTimeMillis()+3000;
+        while(!expired.getAsBoolean()&&System.currentTimeMillis()<until) {
+            try{Thread.sleep(20);}catch(InterruptedException ignored){}
+        }
+    }
+    static dev.prreview.agent.SubagentReview.Result timedResult(String code,boolean partial) {
+        var findings=new Findings(List.of(new LineFinding("src/a.java",1,"P1","R1",code,"不要吞异常")),List.of());
+        var done=new dev.prreview.agent.SubagentReview.SubagentMetric("style",false,"",100,1,1,"SUCCESS",null);
+        if(!partial)return new dev.prreview.agent.SubagentReview.Result(findings,List.of(done));
+        return new dev.prreview.agent.SubagentReview.Result(findings,
+            List.of(done,new dev.prreview.agent.SubagentReview.SubagentMetric("testing",false,"",1000,1,0,"FAILED","超时（超过整次评审的总时限仍未完成）")),
+            List.of(),Map.of(),"部分子智能体未完成：测试覆盖（超时（超过整次评审的总时限仍未完成））");
+    }
+    @Test @Timeout(20) void resultReturnedAtTheDeadlineIsPublishedWithinGraceWhetherFullOrPartial()throws Exception {
+        String code="catch (Exception ignored) {}";
+        full=List.of(new ChangedFile("src/a.java","added","@@ -0,0 +1 @@\n+"+code+"\n",1,0));
+        AtomicBoolean partialRun=new AtomicBoolean();
+        var timed=timedService(timedPolicy("1",null),platform,(rules,reviewable,model,tools,session,previous,timeout,calls,expired)->{
+            waitUntilExpired(expired);
+            return timedResult(code,partialRun.get());
+        });
+
+        timed.review(platform.pull,()->true);
+        assertThat(archive.list().get(0)).satisfies(r->{
+            assertThat(r.status()).isEqualTo("SUCCESS");
+            assertThat(r.failure()).isEmpty();
+        });
+        assertThat(platform.lines).hasSize(1);
+        assertThat(archive.load(platform.pull).head).isEqualTo(platform.pull.head());
+
+        partialRun.set(true);
+        platform.pull=new Pull("owner/repo",3,"b".repeat(40));
+        timed.review(platform.pull,()->true);
+        assertThat(archive.list().get(0).status()).isEqualTo("PARTIAL");
+    }
+    @Test @Timeout(20) void publishingThatOverrunsTheGraceFailsAsTimeout()throws Exception {
+        String code="catch (Exception ignored) {}";
+        full=List.of(new ChangedFile("src/a.java","added","@@ -0,0 +1 @@\n+"+code+"\n",1,0));
+        var slow=new FakePlatform() {
+            @Override public long publishLine(Pull p,LineFinding f,String key,Integer oldLine) {
+                try{Thread.sleep(10_000);}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException("发布被打断");}
+                return super.publishLine(p,f,key,oldLine);
+            }
+        };
+        var timed=timedService(timedPolicy("1","1"),slow,(rules,reviewable,model,tools,session,previous,timeout,calls,expired)->{
+            waitUntilExpired(expired);
+            return timedResult(code,true);
+        });
+
+        long begin=System.nanoTime();
+        timed.review(slow.pull,()->true);
+        assertThat(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-begin)).isLessThan(6000);
+        assertThat(slow.lines).isEmpty();
+        assertThat(archive.list().get(0)).satisfies(r->{
+            assertThat(r.status()).isEqualTo("FAILED");
+            assertThat(r.failure()).contains("评审超时");
+        });
+    }
     static class FakePlatform implements PlatformClient {
         Pull pull=new Pull("owner/repo",3,"a".repeat(40));
         boolean open=true,fail;String target="main";

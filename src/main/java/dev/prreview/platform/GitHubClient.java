@@ -14,6 +14,7 @@ import java.util.regex.*;
 @Component
 public class GitHubClient implements PlatformClient {
     private static final int PAGE_SIZE=100;
+    static final int MAX_REVIEW_COMMENTS=50;
     private static final Pattern SUMMARY=Pattern.compile("^<!-- pr-review-agent:(summary) -->");
     private static final Pattern INLINE=Pattern.compile("^<!-- pr-review-agent:([a-f0-9]{64}) -->");
     private final ObjectMapper mapper;
@@ -92,16 +93,33 @@ public class GitHubClient implements PlatformClient {
             if(items.size()<PAGE_SIZE)return found;
         }
     }
+    @Override
+    public int linePublishBatchSize(Pull p) { return MAX_REVIEW_COMMENTS; }
     public long publishLine(Pull p,LineFinding f,String key)throws Exception {
+        long[] published=new long[1];
+        publishLines(p,List.of(new LineComment(f,key,null)),(c,id)->published[0]=id);
+        return published[0];
+    }
+    @Override
+    public void publishLines(Pull p,List<LineComment> comments,PublishedCallback onPublished)throws Exception {
+        if(comments==null||comments.isEmpty())return;
         String token=token();
-        String body="<!-- pr-review-agent:"+key+" -->\n**["+f.severity()+"]["+f.rule()+"]** "+f.suggestion()+"\n\n证据：\n\n"+f.evidence();
         String endpoint=p.repository()+"/pulls/"+p.number()+"/reviews";
-        JsonNode result=request(token,"POST",endpoint,
-            Map.of("commit_id",p.head(),"event","COMMENT","body","自动评审","comments",List.of(
-                Map.of("path",f.path(),"line",f.line(),"side","RIGHT","body",body))));
-        Long id=scan(token,endpoint+"/"+positiveId(result)+"/comments",INLINE).get(key);
-        if(id==null)throw new PlatformException(502);
-        return id;
+        for(int offset=0;offset<comments.size();offset+=MAX_REVIEW_COMMENTS) {
+            List<LineComment> batch=comments.subList(offset,Math.min(comments.size(),offset+MAX_REVIEW_COMMENTS));
+            List<Map<String,Object>> payloadComments=batch.stream()
+                .map(c->Map.<String,Object>of("path",c.finding().path(),"line",c.finding().line(),"side","RIGHT",
+                    "body",PlatformClient.inlineComment(c.finding(),c.marker())))
+                .toList();
+            JsonNode result=request(token,"POST",endpoint,
+                Map.of("commit_id",p.head(),"event","COMMENT","body","自动评审","comments",payloadComments));
+            Map<String,Long> created=scan(token,endpoint+"/"+positiveId(result)+"/comments",INLINE);
+            for(LineComment c:batch) {
+                Long id=created.get(c.marker());
+                if(id==null)throw new PlatformException(502);
+                onPublished.accept(c,id);
+            }
+        }
     }
     public long summary(Pull p,Long id,String text)throws Exception {
         String token=token();

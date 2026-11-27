@@ -46,8 +46,9 @@ public class Archive {
         }
     }
     public record Published(String head,long id,Issue issue) {}
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Session {
-        public String head,completedAt,targetBranch; public Long summaryId;
+        public String head,completedAt,targetBranch,lastSummary; public Long summaryId;
         public Map<String,Published> published=new LinkedHashMap<>();
         public List<Issue> previousPr=List.of();
     }

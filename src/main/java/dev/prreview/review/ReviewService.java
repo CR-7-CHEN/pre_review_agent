@@ -32,6 +32,9 @@ public class ReviewService {
     @FunctionalInterface private interface FullEngine {
         SubagentReview.Result review(RuleWorkspace.Snapshot rules,List<ChangedFile> reviewable,ModelSettings model,ReviewTools tools,String session,Object previous,Duration timeout,AtomicInteger calls,BooleanSupplier expired)throws Exception;
     }
+    @FunctionalInterface interface SubagentEngine {
+        SubagentReview.Result review(RuleWorkspace.Snapshot rules,List<ChangedFile> reviewable,ModelSettings model,ReviewTools tools,String session,Object previous,Duration timeout,AtomicInteger calls,BooleanSupplier expired)throws Exception;
+    }
     private static final long DIFF_READY_TIMEOUT_MS=30_000L;
     private final Policy policy;
     private final PlatformClient platform;
@@ -73,10 +76,15 @@ public class ReviewService {
     }
     public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
                          Archive archive,RuleWorkspace rules,SourceFactory sources,SnapshotEngine engine)throws Exception {
+        this(policy,platform,settings,notifications,archive,rules,sources,
+            (SubagentEngine)(snapshot,reviewable,model,tools,session,previous,timeout,calls,expired)->new SubagentReview.Result(
+                engine.review(snapshot,model,tools,session,previous,timeout,calls),List.of()));
+    }
+    ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
+                  Archive archive,RuleWorkspace rules,SourceFactory sources,SubagentEngine engine)throws Exception {
         this.policy=policy;this.platform=platform;this.settings=settings;this.notifications=notifications;
         this.archive=archive;this.sources=(pull,base,diffBase)->sources.open(pull,base);this.rules=rules;agentState=null;
-        this.engine=(snapshot,reviewable,model,tools,session,previous,timeout,calls,expired)->new SubagentReview.Result(
-            engine.review(snapshot,model,tools,session,previous,timeout,calls),List.of());
+        this.engine=engine::review;
         byte[] key=new byte[32];new java.security.SecureRandom().nextBytes(key);var mapper=new ObjectMapper();
         ledger=new OutcomeLedger(policy.data,new SecretCipher(Base64.getEncoder().encodeToString(key)),new JsonStore(mapper),archive,notifications,mapper);
     }
@@ -87,7 +95,6 @@ public class ReviewService {
     public void review(Pull job,BooleanSupplier active) {
         Instant start=Instant.now();
         AtomicInteger calls=new AtomicInteger();
-        AtomicBoolean expired=new AtomicBoolean();
         String status="SUCCESS",failure="";
         List<Notice> notices=new ArrayList<>();
         List<String> discarded=new ArrayList<>();
@@ -97,8 +104,8 @@ public class ReviewService {
         Archive.Session session=null;
         String reviewedTarget=null;
         NotificationSettings notification=settings.notificationSnapshot();
-        Thread current=Thread.currentThread();
-        ScheduledFuture<?> timer=TIMERS.schedule(()->{expired.set(true);current.interrupt();},policy.seconds,TimeUnit.SECONDS);
+        Deadlines deadlines=new Deadlines(Thread.currentThread(),policy.seconds*1000L);
+        AtomicBoolean expired=deadlines.model,publishExpired=deadlines.publish;
         try {
             PlatformClient.Info info=awaitDiffInfo(job,active,expired);
             pull=info.pull();
@@ -112,6 +119,7 @@ public class ReviewService {
             FindingFilter.FilterResult result;
             Map<String,String> fullPatches=new HashMap<>();
             String targetBase=baseCommit(info);
+            boolean partial=false;
             try(ReviewSource source=sources.open(pull,targetBase,info.targetBranch())) {
                 check(active,expired);
                 var repoRules=RepoRuleLoader.load(pull.repository(),source.targetRules(targetBase));
@@ -143,25 +151,47 @@ public class ReviewService {
                     Duration.ofMillis(Math.max(1,policy.seconds*1000L-Duration.between(start,Instant.now()).toMillis())),calls,expired::get);
                 Findings output=subResult.findings();
                 subagentMetrics=subResult.metrics();
-                check(active,expired);
+                partial=subResult.isPartial();
+                deadlines.startPublishing((policy.seconds+policy.publishGraceSeconds)*1000L-Duration.between(start,Instant.now()).toMillis());
+                if(partial) {
+                    status="PARTIAL";
+                    failure=subResult.partialFailure();
+                }
+                check(active,publishExpired);
                 result=new FindingFilter().filter(output,selectedDelta.files(),all,published,policy.comments,ruleSnapshot.ruleIds());
                 discarded.addAll(result.discarded());discarded.addAll(subResult.discarded());
                 ruleStats=mergeOutOfScope(result.ruleStats(),subResult.outOfScope(),ruleSnapshot.ruleIds());skipped.putAll(tools.skipped());
             }
-            for(var accepted:result.lines()) {
-                assertOpen(pull,reviewedTarget,active,expired);
-                var finding=accepted.finding();
-                long id=platform.publishLine(pull,finding,accepted.key(),DiffLines.oldLine(fullPatches.get(finding.path()),finding.line()));
-                var issue=issue(accepted.finding());
-                session.published.put(accepted.key(),new Archive.Published(pull.head(),id,issue));
-                notices.add(new Notice(issue,accepted.finding().suggestion(),accepted.finding().evidence()));archive.save(pull,session);
+            if(!result.lines().isEmpty()) {
+                List<PlatformClient.LineComment> pending=result.lines().stream()
+                    .map(accepted->new PlatformClient.LineComment(accepted.finding(),accepted.key(),
+                        DiffLines.oldLine(fullPatches.get(accepted.finding().path()),accepted.finding().line())))
+                    .toList();
+                int batchSize=Math.max(1,platform.linePublishBatchSize(pull));
+                final Pull currentPull=pull;
+                final Archive.Session currentSession=session;
+                for(int offset=0;offset<pending.size();offset+=batchSize) {
+                    List<PlatformClient.LineComment> batch=pending.subList(offset,Math.min(pending.size(),offset+batchSize));
+                    assertOpen(currentPull,reviewedTarget,active,publishExpired);
+                    platform.publishLines(currentPull,batch,(comment,id)->{
+                        var issue=issue(comment.finding());
+                        currentSession.published.put(comment.marker(),new Archive.Published(currentPull.head(),id,issue));
+                        notices.add(new Notice(issue,comment.finding().suggestion(),comment.finding().evidence()));
+                        if(batchSize==1)archive.save(currentPull,currentSession);
+                    });
+                    if(batchSize>1)archive.save(currentPull,currentSession);
+                }
             }
             for(var finding:result.prFindings())notices.add(new Notice(issue(finding),finding.suggestion(),null));
-            assertOpen(pull,reviewedTarget,active,expired);
-            session.summaryId=platform.summary(pull,session.summaryId,summary(pull,full,result,discarded.size(),skipped));
-            session.head=pull.head();
-            session.targetBranch=info.targetBranch();
-            session.previousPr=result.prFindings().stream().map(ReviewService::issue).toList();
+            assertOpen(pull,reviewedTarget,active,publishExpired);
+            String summaryText=summary(pull,full,result,discarded.size(),skipped,subagentMetrics,session,partial);
+            session.summaryId=platform.summary(pull,session.summaryId,summaryText);
+            if(!partial) {
+                session.head=pull.head();
+                session.targetBranch=info.targetBranch();
+                session.previousPr=result.prFindings().stream().map(ReviewService::issue).toList();
+                session.lastSummary=summaryText;
+            }
         } catch(Cancelled | RepoCheckout.StalePull e) {
             status="CANCELLED";failure="PR 已关闭、状态改变或已有更新提交";
         } catch(SettingsService.GitlabInstanceChanged e) {
@@ -169,7 +199,7 @@ public class ReviewService {
         } catch(Exception e) {
             boolean interrupted=Thread.interrupted();
             if(e instanceof SubagentReview.Failed failed)subagentMetrics=failed.metrics();
-            status="FAILED";failure=safeFailure(e,expired.get(),interrupted);
+            status="FAILED";failure=safeFailure(e,deadlines.expired(),interrupted);
             if(!active.getAsBoolean()) {status="CANCELLED";failure="PR 已关闭或评审被取消";}
             else {
                 try {
@@ -179,8 +209,7 @@ public class ReviewService {
                         if(session==null)session=archive.load(pull);
                         Map<String,Long> comments=platform.comments(pull);
                         session.summaryId=comments.get("summary");
-                        session.summaryId=platform.summary(pull,session.summaryId,
-                            "评审未完成\n\n提交："+pull.head()+"\n\n原因："+failure+"\n\n已成功发布的行内意见保留，下次评审继续去重。");
+                        session.summaryId=platform.summary(pull,session.summaryId,failureSummary(pull,failure,session));
                         archive.save(pull,session);
                     }
                 } catch(Exception ignored) {
@@ -188,7 +217,7 @@ public class ReviewService {
                 }
             }
         } finally {
-            timer.cancel(false);Thread.interrupted();
+            deadlines.finish();
             long duration=Duration.between(start,Instant.now()).toMillis();
             List<Archive.Issue> issues=notices.stream().map(Notice::issue).toList();
             var record=new Archive.Record(UUID.randomUUID().toString(),pull.repository(),pull.number(),pull.head(),status,
@@ -245,18 +274,52 @@ public class ReviewService {
             .map(level->level+" "+issues.stream().filter(f->level.equals(f.severity())).count()+" 条").toList());
     }
     private static String statusLabel(String status) {
-        return switch(status){case "SUCCESS"->"评审完成";case "CANCELLED"->"评审已取消";default->"评审失败";};
+        return switch(status){case "SUCCESS"->"评审完成";case "PARTIAL"->"评审部分完成";case "CANCELLED"->"评审已取消";default->"评审失败";};
     }
-    private static String summary(Pull pull,boolean full,FindingFilter.FilterResult result,int discardedCount,Map<String,String> skipped) {
+    private static String summary(Pull pull,boolean full,FindingFilter.FilterResult result,int discardedCount,
+                                  Map<String,String> skipped,List<SubagentReview.SubagentMetric> subagents,
+                                  Archive.Session session,boolean partial) {
         List<Archive.Issue> issues=new ArrayList<>();result.lines().forEach(f->issues.add(issue(f.finding())));result.prFindings().forEach(f->issues.add(issue(f)));
-        StringBuilder text=new StringBuilder("评审完成\n\n提交：").append(pull.head()).append("\n\n评审范围：").append(full?"全量评审":"增量行级评审，PR 级意见按全量最新状态判断")
+        StringBuilder text=new StringBuilder(partial?"评审部分完成":"评审完成")
+            .append("\n\n提交：").append(pull.head())
+            .append("\n\n评审范围：").append(full?"全量评审":"增量行级评审，PR 级意见按全量最新状态判断")
             .append("\n\n本次意见：").append(counts(issues));
-        if(issues.isEmpty())text.append("\n\n未发现不符合项");
+        if(partial) {
+            text.append("\n\n未完成的评审维度（未列出问题不代表该维度无问题）：");
+            for(var m:subagents) if("FAILED".equals(m.status())) {
+                text.append("\n- ").append(SubagentReview.label(m.name())).append("：").append(m.failure()==null?"未完成":m.failure());
+            }
+        }
+        if(issues.isEmpty())text.append(partial?"\n\n已完成维度未发现不符合项":"\n\n未发现不符合项");
         for(PrFinding f:result.prFindings())text.append("\n\n- [").append(f.severity()).append("][").append(f.rule()).append("] ")
             .append(f.reason()).append("\n  文件：").append(String.join(", ",f.files())).append("\n  建议：").append(f.suggestion());
         if(!skipped.isEmpty()) {text.append("\n\n跳过或截断（这些文件不代表没有问题）：");skipped.forEach((path,why)->text.append("\n- ").append(path).append("：").append(why));}
         text.append("\n\n证据过滤丢弃：").append(discardedCount);
+        if(partial) appendPreviousSummary(text,session,"因本次部分维度未完成，供对照");
         return text.toString();
+    }
+    private static String failureSummary(Pull pull,String failure,Archive.Session session) {
+        StringBuilder text=new StringBuilder("评审未完成\n\n提交：").append(pull.head())
+            .append("\n\n原因：").append(failure)
+            .append("\n\n已成功发布的行内意见保留，下次评审继续去重。");
+        appendPreviousSummary(text,session,"尚未被本次提交更新");
+        return text.toString();
+    }
+    private static void appendPreviousSummary(StringBuilder text,Archive.Session session,String note) {
+        if(session==null)return;
+        if(session.lastSummary!=null&&!session.lastSummary.isBlank()) {
+            text.append("\n\n---\n\n以下为最近一次已完成评审的总结（").append(note).append("）：\n\n").append(session.lastSummary);
+        } else if(session.previousPr!=null&&!session.previousPr.isEmpty()) {
+            text.append("\n\n---\n\n以下为最近一次已完成评审的 PR 级意见（")
+                .append(session.head==null?"":("提交："+session.head+"，"))
+                .append(note).append("）：");
+            for(Archive.Issue prev:session.previousPr) {
+                text.append("\n\n- [").append(prev.severity()).append("][").append(prev.rule()).append("] ")
+                    .append(prev.problem());
+                if(prev.files()!=null&&!prev.files().isEmpty())
+                    text.append("\n  文件：").append(String.join(", ",prev.files()));
+            }
+        }
     }
     static Map<String,FindingFilter.RuleStat> mergeOutOfScope(Map<String,FindingFilter.RuleStat> stats,Map<String,Integer> outOfScope,Set<String> activeRules) {
         return FindingFilter.mergeOutOfScope(stats,outOfScope,activeRules);
@@ -277,6 +340,7 @@ public class ReviewService {
         StringBuilder text=new StringBuilder(pull.url()).append("\n提交：").append(pull.head()).append("\n").append(statusLabel(status)).append("\n").append(counts(issues));
         if(!failure.isBlank())text.append("\n原因：").append(failure);
         if(issues.isEmpty()&&status.equals("SUCCESS"))text.append("\n未发现不符合项");
+        else if(issues.isEmpty()&&status.equals("PARTIAL"))text.append("\n已完成维度未发现不符合项");
         for(var notice:notices) {
             var f=notice.issue();
             text.append("\n[").append(f.severity()).append("][").append(f.rule()).append("] ")
@@ -285,6 +349,34 @@ public class ReviewService {
                 text.append("\n  建议：").append(omitEvidence(notice.suggestion(),notice.evidence()).strip().replace("\n","\n    "));
         }
         return text.toString();
+    }
+    /** 总时限只约束到拿到模型结果为止；之后统一进入发布阶段，截止于总时限到期后再加发布宽限（SUB-07）。 */
+    private static final class Deadlines {
+        final AtomicBoolean model=new AtomicBoolean(),publish=new AtomicBoolean();
+        private final Thread worker;
+        private final ScheduledFuture<?> modelTimer;
+        private ScheduledFuture<?> publishTimer;
+        private int phase; // 0：取规则到模型评审；1：发布；2：结束
+        Deadlines(Thread worker,long modelMs) {
+            this.worker=worker;
+            modelTimer=TIMERS.schedule(()->fire(0,model),modelMs,TimeUnit.MILLISECONDS);
+        }
+        private synchronized void fire(int expected,AtomicBoolean flag) {
+            if(phase==expected){flag.set(true);worker.interrupt();}
+        }
+        /** 在评审线程上调用：撤掉模型阶段定时器，清掉它可能留下的中断，再按发布截止时间重新计时。 */
+        synchronized void startPublishing(long publishMs) {
+            if(phase!=0)return;
+            phase=1;modelTimer.cancel(false);
+            if(model.get())Thread.interrupted();
+            publishTimer=TIMERS.schedule(()->fire(1,publish),Math.max(1,publishMs),TimeUnit.MILLISECONDS);
+        }
+        synchronized boolean expired(){return phase==0?model.get():publish.get();}
+        synchronized void finish() {
+            phase=2;modelTimer.cancel(false);
+            if(publishTimer!=null)publishTimer.cancel(false);
+            Thread.interrupted();
+        }
     }
     private static class Cancelled extends RuntimeException {}
     private static class NoRules extends RuntimeException {}

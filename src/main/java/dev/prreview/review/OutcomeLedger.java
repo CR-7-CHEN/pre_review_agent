@@ -40,8 +40,9 @@ public final class OutcomeLedger {
             if(record.status().equals("SUCCESS")&&(current.completedAt==null||current.completedAt.compareTo(record.startedAt())<=0)) {
                 current.head=entry.session().head;current.targetBranch=entry.session().targetBranch;
                 current.summaryId=entry.session().summaryId;
-                current.previousPr=entry.session().previousPr;current.completedAt=record.startedAt();
-            } else if(current.summaryId==null)current.summaryId=entry.session().summaryId;
+                current.previousPr=entry.session().previousPr;current.lastSummary=entry.session().lastSummary;
+                current.completedAt=record.startedAt();
+            } else if(entry.session().summaryId!=null)current.summaryId=entry.session().summaryId;
             archive.save(entry.pull(),current);
         }
         archive.record(record);

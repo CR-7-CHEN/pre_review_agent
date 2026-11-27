@@ -156,4 +156,49 @@ class GitHubClientTest {
         assertThrows(GitHubClient.PlatformException.class,()->client.summary(pull,44L,"summary"));
         assertEquals(1,calls.size());
     }
+    @Test void publishLinesBatchesMultipleFindingsIntoOneReviewAndWrapsEvidenceInDynamicFence() throws Exception {
+        String k1="1".repeat(64),k2="2".repeat(64),k3="3".repeat(64);
+        var items=List.of(
+            new PlatformClient.LineComment(new LineFinding("A.java",4,"P1","R1","List<String> list = null;","避免返回 null"),k1,null),
+            new PlatformClient.LineComment(new LineFinding("B.java",9,"P2","R4","String md = \"```\\nhi\\n```\";","复用模板工具"),k2,null),
+            new PlatformClient.LineComment(new LineFinding("C.java",12,"P0","R2","to**en","移除硬编码密钥"),k3,null)
+        );
+        step("POST",ROOT+"pulls/3/reviews",200,Map.of("id",501));
+        me();
+        step("GET",ROOT+"pulls/3/reviews/501/comments?per_page=100&page=1",200,
+            List.of(comment(601,BOT,k1),comment(602,BOT,k2),comment(603,BOT,k3)));
+        Map<String,Long> ids=new LinkedHashMap<>();
+        client.publishLines(pull,items,(c,id)->ids.put(c.marker(),id));
+        assertEquals(Map.of(k1,601L,k2,602L,k3,603L),ids);
+        assertEquals(1,calls.stream().filter(c->"POST".equals(c.method())).count());
+        var posted=calls.stream().filter(c->"POST".equals(c.method())).findFirst().get().json().path("comments");
+        assertEquals(3,posted.size());
+        assertTrue(posted.get(0).path("body").asText().contains("```\nList<String> list = null;\n```"));
+        assertTrue(posted.get(1).path("body").asText().contains("````\nString md = \"```\\nhi\\n```\";\n````"));
+        assertTrue(script.isEmpty());
+    }
+    @Test void publishLinesChunksReviewsWhenExceedingSingleReviewBatchSize() throws Exception {
+        int total=GitHubClient.MAX_REVIEW_COMMENTS+2;
+        List<PlatformClient.LineComment> items=new ArrayList<>();
+        List<Object> firstReply=new ArrayList<>(),secondReply=new ArrayList<>();
+        for(int i=0;i<total;i++) {
+            String marker=String.format("%064x",i+1);
+            items.add(new PlatformClient.LineComment(new LineFinding("A.java",i+1,"P2","R6","code"+i,"建议"+i),marker,null));
+            if(i<GitHubClient.MAX_REVIEW_COMMENTS) firstReply.add(comment(1000+i,BOT,marker));
+            else secondReply.add(comment(1000+i,BOT,marker));
+        }
+        step("POST",ROOT+"pulls/3/reviews",200,Map.of("id",701));
+        me();
+        step("GET",ROOT+"pulls/3/reviews/701/comments?per_page=100&page=1",200,firstReply);
+        step("POST",ROOT+"pulls/3/reviews",200,Map.of("id",702));
+        step("GET",ROOT+"pulls/3/reviews/702/comments?per_page=100&page=1",200,secondReply);
+        Map<String,Long> ids=new LinkedHashMap<>();
+        client.publishLines(pull,items,(c,id)->ids.put(c.marker(),id));
+        assertEquals(total,ids.size());
+        var posts=calls.stream().filter(c->"POST".equals(c.method())).toList();
+        assertEquals(2,posts.size());
+        assertEquals(GitHubClient.MAX_REVIEW_COMMENTS,posts.get(0).json().path("comments").size());
+        assertEquals(2,posts.get(1).json().path("comments").size());
+        assertTrue(script.isEmpty());
+    }
 }

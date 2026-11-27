@@ -5,6 +5,7 @@ import dev.prreview.review.Pull;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Map;
 
 @Component
@@ -39,6 +40,16 @@ public class PlatformRouter implements PlatformClient {
     @Override
     public long publishLine(Pull pull, LineFinding finding, String marker, Integer oldLine) throws Exception {
         return target(pull).publishLine(pull, finding, marker, oldLine);
+    }
+
+    @Override
+    public int linePublishBatchSize(Pull pull) {
+        return target(pull).linePublishBatchSize(pull);
+    }
+
+    @Override
+    public void publishLines(Pull pull, List<LineComment> comments, PublishedCallback onPublished) throws Exception {
+        target(pull).publishLines(pull, comments, onPublished);
     }
 
     @Override

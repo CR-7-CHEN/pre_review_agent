@@ -282,7 +282,9 @@ class GitLabPlatformTest {
         ));
         assertThat(gitlab.publishLine(mr, new LineFinding("src/Order.java", 14, "P2", "R4", "return total;", "复用工具方法"), contextMarker, 13))
             .isEqualTo(302L);
-        JsonNode contextPos = calls.get(calls.size() - 1).json().path("position");
+        JsonNode contextCall = calls.get(calls.size() - 1).json();
+        assertThat(contextCall.path("body").asText()).contains("```\nreturn total;\n```");
+        JsonNode contextPos = contextCall.path("position");
         assertThat(contextPos.path("new_line").asInt()).isEqualTo(14);
         assertThat(contextPos.path("old_line").asInt()).isEqualTo(13);
 

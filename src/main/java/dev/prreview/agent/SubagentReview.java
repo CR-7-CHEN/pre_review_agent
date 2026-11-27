@@ -38,12 +38,17 @@ public final class SubagentReview {
         }
         public List<SubagentMetric> metrics() { return metrics; }
     }
-    public record Result(Findings findings, List<SubagentMetric> metrics, List<String> discarded, Map<String, Integer> outOfScope) {
+    public record Result(Findings findings, List<SubagentMetric> metrics, List<String> discarded, Map<String, Integer> outOfScope, String partialFailure) {
         public Result {
             discarded = discarded == null ? List.of() : List.copyOf(discarded);
             outOfScope = outOfScope == null ? Map.of() : Map.copyOf(outOfScope);
+            partialFailure = partialFailure == null ? "" : partialFailure;
         }
-        public Result(Findings findings, List<SubagentMetric> metrics) { this(findings, metrics, List.of(), Map.of()); }
+        public Result(Findings findings, List<SubagentMetric> metrics) { this(findings, metrics, List.of(), Map.of(), ""); }
+        public Result(Findings findings, List<SubagentMetric> metrics, List<String> discarded, Map<String, Integer> outOfScope) {
+            this(findings, metrics, discarded, outOfScope, "");
+        }
+        public boolean isPartial() { return !partialFailure.isBlank(); }
     }
 
     private static final Pattern SAFE_RULE_ID =
@@ -52,6 +57,7 @@ public final class SubagentReview {
     private record Plan(SubagentDeclaration declaration, List<RuleWorkspace.Rule> globalRules,
                         List<RuleWorkspace.Rule> repoRules, Set<String> tools, String skipReason) {}
     private record TaskOutcome(String name, Findings findings, SubagentMetric metric, List<String> dropped) {}
+    private record SubagentFailure(String reason, Throwable cause, long elapsedMs, int calls) {}
 
     private final ModelReview runner;
 
@@ -100,6 +106,7 @@ public final class SubagentReview {
         Map<String, AtomicInteger> callsByName = new ConcurrentHashMap<>();
         Map<String, Instant> startedByName = new ConcurrentHashMap<>();
         Map<String, TaskOutcome> completed = new LinkedHashMap<>();
+        Map<String, SubagentFailure> failures = new LinkedHashMap<>();
         try {
             for (Plan plan : active) {
                 String name = plan.declaration().getName();
@@ -143,38 +150,63 @@ public final class SubagentReview {
             }
 
             for (int i = 0; i < active.size(); i++) {
-                long waitMs = Math.max(1L, Duration.between(Instant.now(), deadline).toMillis());
+                long waitMs = Duration.between(Instant.now(), deadline).toMillis();
                 Future<TaskOutcome> done;
                 try {
-                    done = completion.poll(waitMs, TimeUnit.MILLISECONDS);
+                    if (waitMs <= 0) {
+                        if (Thread.interrupted()) throw new InterruptedException();
+                        done = completion.poll();
+                    } else {
+                        done = completion.poll(waitMs, TimeUnit.MILLISECONDS);
+                    }
                 } catch (InterruptedException e) {
                     submitted.forEach(f -> f.cancel(true));
-                    Thread.currentThread().interrupt();
                     // 总时限定时器先置到期标志再打断，借此区分到期和服务停止或评审取消
-                    if (deadlineExpired.getAsBoolean()) throw timedOut(active, plans, completed, callsByName, startedByName);
-                    var metrics = failureMetrics(plans, completed, callsByName, startedByName, null, null, INTERRUPTED_REASON);
+                    if (deadlineExpired.getAsBoolean()) {
+                        drainReady(completion, completed, failures, callsByName, startedByName);
+                        recordUnfinishedTimeouts(active, completed, failures, callsByName, startedByName);
+                        if (!completed.isEmpty()) break;
+                        Thread.currentThread().interrupt();
+                        throw timedOut(active, plans, completed, failures, callsByName, startedByName);
+                    }
+                    Thread.currentThread().interrupt();
+                    var metrics = failureMetrics(plans, completed, failures, callsByName, startedByName, null, null, INTERRUPTED_REASON);
                     throw new Failed("子智能体评审被中断：评审被取消或服务正在停止", metrics, e);
                 }
                 if (done == null) {
                     submitted.forEach(f -> f.cancel(true));
-                    throw timedOut(active, plans, completed, callsByName, startedByName);
+                    drainReady(completion, completed, failures, callsByName, startedByName);
+                    recordUnfinishedTimeouts(active, completed, failures, callsByName, startedByName);
+                    if (!completed.isEmpty()) break;
+                    throw timedOut(active, plans, completed, failures, callsByName, startedByName);
                 }
                 try {
                     TaskOutcome outcome = done.get();
                     completed.put(outcome.name(), outcome);
                 } catch (ExecutionException e) {
-                    submitted.forEach(f -> f.cancel(true));
                     Throwable cause = unwrap(e.getCause());
                     String failedName = cause instanceof SubagentException se ? se.name : null;
                     Throwable root = cause instanceof SubagentException se ? se.getCause() : cause;
                     String reason = reason(root);
-                    if (TIMEOUT_REASON.equals(reason) || deadlineExpired.getAsBoolean()) {
-                        throw timedOut(active, plans, completed, callsByName, startedByName);
+                    if (failedName == null || isFatal(root)) {
+                        submitted.forEach(f -> f.cancel(true));
+                        var metrics = failureMetrics(plans, completed, failures, callsByName, startedByName, failedName, reason,
+                            failedName == null ? "因其他子智能体失败已取消" : "因「" + label(failedName) + "」失败已取消");
+                        String who = failedName == null ? "" : label(failedName);
+                        throw new Failed("子智能体评审失败：" + who + "（" + reason + "）", metrics, root);
                     }
-                    var metrics = failureMetrics(plans, completed, callsByName, startedByName, failedName, reason,
-                        failedName == null ? "因其他子智能体失败已取消" : "因「" + label(failedName) + "」失败已取消");
-                    String who = failedName == null ? "" : label(failedName);
-                    throw new Failed("子智能体评审失败：" + who + "（" + reason + "）", metrics, root);
+                    if (TIMEOUT_REASON.equals(reason) || deadlineExpired.getAsBoolean()) {
+                        failures.putIfAbsent(failedName, new SubagentFailure(TIMEOUT_REASON,
+                            root instanceof TimeoutException ? root : new TimeoutException("子智能体评审超时"),
+                            elapsed(startedByName.get(failedName)), usedCalls(callsByName, failedName)));
+                        submitted.forEach(f -> f.cancel(true));
+                        drainReady(completion, completed, failures, callsByName, startedByName);
+                        recordUnfinishedTimeouts(active, completed, failures, callsByName, startedByName);
+                        if (!completed.isEmpty()) break;
+                        throw timedOut(active, plans, completed, failures, callsByName, startedByName);
+                    }
+                    failures.put(failedName, new SubagentFailure(reason, root,
+                        elapsed(startedByName.get(failedName)), usedCalls(callsByName, failedName)));
                 }
             }
 
@@ -183,11 +215,13 @@ public final class SubagentReview {
             List<SubagentMetric> metrics = new ArrayList<>();
             List<String> discarded = new ArrayList<>();
             Map<String, Integer> outOfScope = new LinkedHashMap<>();
+            List<String> failedParts = new ArrayList<>();
+            Throwable firstCause = null;
             for (Plan plan : plans) {
                 String name = plan.declaration().getName();
                 if (plan.skipReason() != null) {
                     metrics.add(new SubagentMetric(name, true, plan.skipReason(), 0L, 0, 0));
-                } else {
+                } else if (completed.containsKey(name)) {
                     TaskOutcome outcome = completed.get(name);
                     allLines.addAll(outcome.findings().lineFindings());
                     allPrs.addAll(outcome.findings().prFindings());
@@ -197,9 +231,22 @@ public final class SubagentReview {
                         discarded.add("子智能体越界意见（" + name + " 报告了 " + (safe ? rule : "无效规则") + "）");
                         if (safe) outOfScope.merge(rule, 1, Integer::sum);
                     }
+                } else {
+                    SubagentFailure failed = failures.get(name);
+                    String reason = failed == null ? "未完成" : failed.reason();
+                    if (firstCause == null && failed != null) firstCause = failed.cause();
+                    metrics.add(new SubagentMetric(name, false, "",
+                        failed == null ? elapsed(startedByName.get(name)) : failed.elapsedMs(),
+                        failed == null ? usedCalls(callsByName, name) : failed.calls(),
+                        0, "FAILED", reason));
+                    failedParts.add(label(name) + "（" + reason + "）");
                 }
             }
-            return new Result(new Findings(List.copyOf(allLines), List.copyOf(allPrs)), List.copyOf(metrics), discarded, outOfScope);
+            if (completed.isEmpty()) {
+                throw new Failed("子智能体评审失败：" + String.join("；", failedParts), metrics, firstCause);
+            }
+            String partialFailure = failedParts.isEmpty() ? "" : "部分子智能体未完成：" + String.join("；", failedParts);
+            return new Result(new Findings(List.copyOf(allLines), List.copyOf(allPrs)), List.copyOf(metrics), discarded, outOfScope, partialFailure);
         } finally {
             pool.shutdownNow();
         }
@@ -208,18 +255,81 @@ public final class SubagentReview {
     static final String TIMEOUT_REASON = "超时（超过整次评审的总时限仍未完成）";
     static final String INTERRUPTED_REASON = "评审被取消或服务停止，已中断";
 
-    private static Failed timedOut(List<Plan> active, List<Plan> plans, Map<String, TaskOutcome> completed,
+    /** 全局性配置或鉴权失败会影响全部子智能体，直接快速失败并取消其余任务；按错误类别判断，不看原因文案。 */
+    private static boolean isFatal(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof ModelReview.ModelFailure f) return f.global();
+        }
+        return false;
+    }
+
+    private static int usedCalls(Map<String, AtomicInteger> calls, String name) {
+        return calls.containsKey(name) ? calls.get(name).get() : 0;
+    }
+
+    private static void drainReady(ExecutorCompletionService<TaskOutcome> completion,
+                                   Map<String, TaskOutcome> completed,
+                                   Map<String, SubagentFailure> failures,
                                    Map<String, AtomicInteger> calls, Map<String, Instant> started) {
-        List<String> unfinished = active.stream().map(p -> p.declaration().getName())
-            .filter(n -> !completed.containsKey(n)).map(SubagentReview::label).toList();
-        var metrics = failureMetrics(plans, completed, calls, started, null, null, TIMEOUT_REASON);
-        return new Failed("子智能体评审超时：" + String.join("、", unfinished) + " 未在总时限内完成", metrics,
-            new TimeoutException("子智能体评审超时"));
+        Future<TaskOutcome> ready;
+        while ((ready = completion.poll()) != null) {
+            try {
+                TaskOutcome outcome = ready.get();
+                completed.putIfAbsent(outcome.name(), outcome);
+            } catch (ExecutionException e) {
+                Throwable cause = unwrap(e.getCause());
+                String name = cause instanceof SubagentException se ? se.name : null;
+                Throwable root = cause instanceof SubagentException se ? se.getCause() : cause;
+                if (name != null) {
+                    failures.putIfAbsent(name, new SubagentFailure(reason(root), root,
+                        elapsed(started.get(name)), usedCalls(calls, name)));
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (CancellationException ignored) {}
+        }
+    }
+
+    private static void recordUnfinishedTimeouts(List<Plan> active, Map<String, TaskOutcome> completed,
+                                                 Map<String, SubagentFailure> failures,
+                                                 Map<String, AtomicInteger> calls, Map<String, Instant> started) {
+        for (Plan plan : active) {
+            String name = plan.declaration().getName();
+            if (!completed.containsKey(name) && !failures.containsKey(name)) {
+                failures.put(name, new SubagentFailure(TIMEOUT_REASON, new TimeoutException("子智能体评审超时"),
+                    elapsed(started.get(name)), usedCalls(calls, name)));
+            }
+        }
+    }
+
+    private static Failed timedOut(List<Plan> active, List<Plan> plans, Map<String, TaskOutcome> completed,
+                                   Map<String, SubagentFailure> failures,
+                                   Map<String, AtomicInteger> calls, Map<String, Instant> started) {
+        List<String> timedOutLabels = new ArrayList<>();
+        List<String> otherFailed = new ArrayList<>();
+        for (Plan plan : active) {
+            String name = plan.declaration().getName();
+            if (completed.containsKey(name)) continue;
+            SubagentFailure recorded = failures.get(name);
+            if (recorded == null || TIMEOUT_REASON.equals(recorded.reason())) {
+                timedOutLabels.add(label(name));
+            } else {
+                otherFailed.add(label(name) + "（" + recorded.reason() + "）");
+            }
+        }
+        var metrics = failureMetrics(plans, completed, failures, calls, started, null, null, TIMEOUT_REASON);
+        StringBuilder message = new StringBuilder("子智能体评审超时：")
+            .append(String.join("、", timedOutLabels)).append(" 未在总时限内完成");
+        if (!otherFailed.isEmpty()) {
+            message.append("；其余失败：").append(String.join("；", otherFailed));
+        }
+        return new Failed(message.toString(), metrics, new TimeoutException("子智能体评审超时"));
     }
     private static final Map<String, String> LABELS = Map.of(
         "security", "安全", "testing", "测试覆盖", "style", "风格与聚焦", "team", "仓库专属规则");
 
-    static String label(String name) { return LABELS.getOrDefault(name, name); }
+    public static String label(String name) { return LABELS.getOrDefault(name, name); }
 
     private static long elapsed(Instant started) {
         return started == null ? 0L : Math.max(0L, Duration.between(started, Instant.now()).toMillis());
@@ -230,8 +340,9 @@ public final class SubagentReview {
         SubagentException(String name, Throwable cause) { super(cause); this.name = name; }
     }
 
-    /** 失败时每个子智能体的状态：已完成的保留统计，失败的写原因类别，其余标为已取消或超时。 */
+    /** 失败时每个子智能体的状态：已完成的保留统计，已失败的保留各自原因，其余标为已取消或超时。 */
     private static List<SubagentMetric> failureMetrics(List<Plan> plans, Map<String, TaskOutcome> completed,
+                                                       Map<String, SubagentFailure> priorFailures,
                                                        Map<String, AtomicInteger> calls, Map<String, Instant> started,
                                                        String failedName, String failedReason, String othersReason) {
         List<SubagentMetric> metrics = new ArrayList<>();
@@ -243,7 +354,12 @@ public final class SubagentReview {
             }
             TaskOutcome outcome = completed.get(name);
             if (outcome != null) { metrics.add(outcome.metric()); continue; }
-            int used = calls.containsKey(name) ? calls.get(name).get() : 0;
+            SubagentFailure recorded = priorFailures.get(name);
+            if (recorded != null) {
+                metrics.add(new SubagentMetric(name, false, "", recorded.elapsedMs(), recorded.calls(), 0, "FAILED", recorded.reason()));
+                continue;
+            }
+            int used = usedCalls(calls, name);
             long ms = elapsed(started.get(name));
             if (name.equals(failedName)) {
                 metrics.add(new SubagentMetric(name, false, "", ms, used, 0, "FAILED", failedReason));

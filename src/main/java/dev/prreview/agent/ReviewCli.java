@@ -76,6 +76,8 @@ public final class ReviewCli {
             output.put("skipped",skipped);
             output.put("modelCalls",calls.get());
             output.put("mode",fixtureResponse!=null?"fixture":"live");
+            output.put("status",subResult.isPartial()?"PARTIAL":"SUCCESS");
+            if(subResult.isPartial())output.put("partialFailure",subResult.partialFailure());
             output.put("ruleStats",ruleStats);
             output.put("subagents",subResult.metrics());
             return output;

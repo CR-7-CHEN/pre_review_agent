@@ -281,7 +281,8 @@ header {
 .state.success {
   color: #b5c98a;
 }
-.feedback.warning {
+.feedback.warning,
+.state.warning {
   color: #d8b980;
 }
 .feedback.error,

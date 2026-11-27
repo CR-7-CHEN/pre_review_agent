@@ -43,6 +43,8 @@ class ReviewCliTest {
 
         Map<String, Object> output = ReviewCli.execute(sample, null, fakeModel);
         assertThat(output.get("mode")).isEqualTo("live");
+        assertThat(output.get("status")).isEqualTo("SUCCESS");
+        assertThat(output).doesNotContainKey("partialFailure");
         assertThat(output.get("modelCalls")).isEqualTo(4);
         @SuppressWarnings("unchecked")
         var lineFindings = (List<LineFinding>) output.get("lineFindings");
@@ -64,6 +66,31 @@ class ReviewCliTest {
         Path sample = Path.of("src/test/resources/quality/r5-before-tests");
         Map<String, Object> output = ReviewCli.execute(sample, sample.resolve("response.json"), null);
         assertThat(output.get("mode")).isEqualTo("fixture");
+        assertThat(output.get("status")).isEqualTo("SUCCESS");
         assertThat(output).containsKeys("lineFindings", "prFindings", "discarded", "skipped", "modelCalls", "ruleStats", "subagents");
+    }
+
+    @Test void liveModeReportsPartialStatusWhenOneSubagentDegrades() throws Exception {
+        Path sample = Files.createDirectory(dir.resolve("sample-partial"));
+        Files.writeString(sample.resolve("pr.json"), "{\"title\":\"feat\",\"description\":\"\",\"sourceBranch\":\"feat\",\"targetBranch\":\"main\"}");
+        Files.writeString(sample.resolve("files.json"), mapper.writeValueAsString(List.of(
+            new ChangedFile("src/App.java", "added", "@@ -0,0 +1,2 @@\n+class App {\n+  void run() {}\n+}\n", 3, 0)
+        )));
+        Path snippets = Files.createDirectories(sample.resolve("snippets/src"));
+        Files.writeString(snippets.resolve("App.java"), "class App {\n  void run() {}\n}\n");
+
+        Model degradedModel = new Model() {
+            public String getModelName() { return "fixture-cli-partial"; }
+            public Flux<ChatResponse> stream(List<Msg> msgs, List<ToolSchema> schema, GenerateOptions opts) {
+                String text = String.join("\n", msgs.stream().map(Msg::getTextContent).filter(Objects::nonNull).toList());
+                if (text.contains("[R5]")) return Flux.error(new SubagentFailureRecordTest.HttpFailure(429));
+                return Flux.just(ChatResponse.builder().id("ok").content(List.<ContentBlock>of(
+                    TextBlock.builder().text("{\"lineFindings\":[],\"prFindings\":[]}").build())).build());
+            }
+        };
+
+        Map<String, Object> output = ReviewCli.execute(sample, null, degradedModel);
+        assertThat(output.get("status")).isEqualTo("PARTIAL");
+        assertThat(output.get("partialFailure").toString()).contains("测试覆盖").contains("429");
     }
 }
