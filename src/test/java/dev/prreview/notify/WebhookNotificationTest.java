@@ -15,11 +15,18 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import okhttp3.Dns;
+import okhttp3.OkHttpClient;
+
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import javax.net.SocketFactory;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.http.HttpClient;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,7 +77,7 @@ class WebhookNotificationTest {
             String base = "http://127.0.0.1:" + server.getAddress().getPort();
             Clock fixedClock = Clock.fixed(Instant.ofEpochSecond(1765872000L), ZoneOffset.UTC);
             var sender = new WebhookNotificationSender(
-                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+                WebhookNotificationSender.defaultClientBuilder().build(),
                 fixedClock,
                 () -> "msg_fixed123"
             );
@@ -363,7 +370,7 @@ class WebhookNotificationTest {
             List<Long> sleeps = new ArrayList<>();
             AtomicInteger idSeq = new AtomicInteger();
             var sender = new WebhookNotificationSender(
-                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+                WebhookNotificationSender.defaultClientBuilder().build(),
                 Clock.fixed(Instant.ofEpochSecond(1765872000L), ZoneOffset.UTC),
                 () -> "msg_" + idSeq.incrementAndGet(),
                 Duration.ofMillis(120),
@@ -397,6 +404,76 @@ class WebhookNotificationTest {
                 .hasMessageContaining("鉴权失败");
             assertThat(authCalls.get()).isEqualTo(1);
             assertThat(sleeps).isEmpty();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void fallsBackToHealthyIpWhenFirstDnsAddressBlackholes() throws Exception {
+        AtomicInteger delivered = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/hook", ex -> {
+            ex.getRequestBody().readAllBytes();
+            delivered.incrementAndGet();
+            ex.sendResponseHeaders(200, -1);
+            ex.close();
+        });
+        server.start();
+        try {
+            InetAddress blackholeIp = InetAddress.getByAddress("cursor-multi-ip.test", new byte[]{(byte) 192, 0, 2, 1});
+            InetAddress healthyIp = InetAddress.getByAddress("cursor-multi-ip.test", new byte[]{127, 0, 0, 1});
+            List<String> attemptedIps = new CopyOnWriteArrayList<>();
+            Dns multiIpDns = hostname -> List.of(blackholeIp, healthyIp);
+            SocketFactory flakyFactory = new SocketFactory() {
+                @Override public Socket createSocket() {
+                    return new Socket() {
+                        @Override public void connect(SocketAddress endpoint, int timeout) throws IOException {
+                            InetSocketAddress isa = (InetSocketAddress) endpoint;
+                            String ip = isa.getAddress().getHostAddress();
+                            attemptedIps.add(ip);
+                            if ("192.0.2.1".equals(ip)) {
+                                try {
+                                    Thread.sleep(timeout > 0 ? timeout : 5000L);
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                                throw new SocketTimeoutException("connect timed out");
+                            }
+                            super.connect(endpoint, timeout);
+                        }
+                    };
+                }
+                @Override public Socket createSocket(String host, int port) { throw new UnsupportedOperationException(); }
+                @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) { throw new UnsupportedOperationException(); }
+                @Override public Socket createSocket(InetAddress host, int port) { throw new UnsupportedOperationException(); }
+                @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) { throw new UnsupportedOperationException(); }
+            };
+
+            OkHttpClient client = WebhookNotificationSender.defaultClientBuilder()
+                .dns(multiIpDns)
+                .socketFactory(flakyFactory)
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+            var sender = new WebhookNotificationSender(
+                client,
+                Clock.fixed(Instant.ofEpochSecond(1765872000L), ZoneOffset.UTC),
+                () -> "msg_failover",
+                Duration.ofSeconds(5),
+                1,
+                0L,
+                ms -> {}
+            );
+
+            String url = "http://cursor-multi-ip.test:" + server.getAddress().getPort() + "/hook";
+            String json = mapper.writeValueAsString(WebhookNotificationPayload.testPayload());
+            long startMs = System.currentTimeMillis();
+            sender.send(new WebhookNotificationSettings(true, url, WebhookNotificationSettings.AuthType.BEARER, "token-1", false), json);
+            long elapsedMs = System.currentTimeMillis() - startMs;
+
+            assertThat(delivered.get()).isEqualTo(1);
+            assertThat(attemptedIps).contains("192.0.2.1", "127.0.0.1");
+            assertThat(attemptedIps.get(0)).isEqualTo("192.0.2.1");
+            assertThat(elapsedMs).isLessThan(3000L);
         } finally {
             server.stop(0);
         }
