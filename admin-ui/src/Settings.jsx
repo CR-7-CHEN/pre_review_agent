@@ -1,7 +1,15 @@
-import React, { useState } from 'react';
-import { Button, Checkbox, Input, Radio } from 'antd';
+import React, { useEffect, useRef, useState } from 'react';
+import { Button, Checkbox, Input, Modal, Radio, Switch } from 'antd';
 import { Field, Note } from './common.jsx';
-import { randomSecret } from './github.js';
+import {
+  connectErrorModal,
+  connectNoticeKind,
+  filterPlatformRepos,
+  mergeRepos,
+  validateConnectInput,
+} from './github.js';
+
+const CONNECT_TIMEOUT_MS = 35000;
 
 function useSettings(api, path, saved) {
   const [busy, setBusy] = useState(''),
@@ -58,190 +66,336 @@ function Buttons({ busy, testText, disabled = false }) {
     </div>
   );
 }
-export function GithubForm({ api, initial }) {
-  const [config, setConfig] = useState(initial),
-    [token, setToken] = useState(''),
-    [secret, setSecret] = useState(''),
-    [reveal, setReveal] = useState(false);
-  const op = useSettings(api, '/api/admin/github', (r) => {
-    setConfig(r);
-    setToken('');
-    setSecret('');
-    setReveal(false);
-  });
+function ManualWebhook({ api, platform, item, connectionId, url, disabled }) {
+  const [copying, setCopying] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  async function copy(secret) {
+    setCopying(true);
+    setFeedback(null);
+    try {
+      const value = secret
+        ? (await api.post(`/api/admin/${platform}/webhook-secret`, {
+            repository: item.fullName,
+            connectionId,
+          })).secret
+        : url;
+      if (!value) throw new Error('未获取到可复制的内容');
+      await navigator.clipboard.writeText(value);
+      setFeedback({ kind: 'success', text: secret ? 'Secret 已复制' : '地址已复制' });
+    } catch (error) {
+      setFeedback({
+        kind: 'error',
+        text: error.status ? error.message : '复制失败，请允许管理台访问剪贴板后重试。',
+      });
+    } finally {
+      setCopying(false);
+    }
+  }
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void op.run('save', { token: token.trim(), webhookSecret: secret.trim() });
-      }}
-      onChange={op.clear}
-    >
-      <Field
-        id="github-token"
-        label="GitHub 令牌"
-        hintSuccess={config.tokenConfigured}
-        hint={
-          config.tokenConfigured
-            ? '已保存' + (config.tokenSuffix ? ' · 尾号 ' + config.tokenSuffix : '') + '。留空保留原令牌。'
-            : '你自己的 Fine-grained 令牌，需能访问要评审的仓库（Contents 只读、Pull requests 读写）。保存后不再显示。'
-        }
-      >
-        <Input
-          id="github-token"
-          aria-describedby="github-token-hint"
-          type="password"
-          required={!config.tokenConfigured}
-          autoComplete="new-password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          placeholder={config.tokenConfigured ? '输入新令牌以替换' : '输入 GitHub 令牌'}
-        />
-      </Field>
-      <Field
-        id="webhook-secret"
-        label="Webhook Secret"
-        hintSuccess={config.secretConfigured}
-        hint={
-          config.secretConfigured
-            ? '已保存。留空保留原 Secret；更换后要同步改 GitHub webhook 里的 Secret。'
-            : '自己定一串 8 位以上的随机字符，GitHub webhook 里填同样的值。保存后不再显示，可点“随机生成”并先复制。'
-        }
-      >
-        <Input
-          id="webhook-secret"
-          aria-describedby="webhook-secret-hint"
-          type={reveal ? 'text' : 'password'}
-          required={!config.secretConfigured}
-          autoComplete="new-password"
-          value={secret}
-          onChange={(e) => setSecret(e.target.value)}
-          placeholder={config.secretConfigured ? '输入新 Secret 以替换' : '输入 Webhook Secret'}
-          addonAfter={
-            <Button
-              type="link"
-              size="small"
-              htmlType="button"
-              onClick={() => {
-                setSecret(randomSecret((bytes) => crypto.getRandomValues(bytes)));
-                setReveal(true);
-                op.clear();
-              }}
-            >
-              随机生成
-            </Button>
-          }
-        />
-      </Field>
-      <Buttons busy={op.busy} />
-      <Note value={op.note} />
-    </form>
+    <div className="webhook-box">
+      <div className="webhook-box-head">
+        <span>
+          {platform === 'github'
+            ? 'GitHub · 选择 application/json 和 Pull requests'
+            : 'GitLab · 选择 Merge request events 并启用 SSL 验证'}
+        </span>
+        <div className="webhook-actions">
+          <Button size="small" disabled={disabled || copying || !url} onClick={() => copy(false)}>
+            复制地址
+          </Button>
+          <Button size="small" disabled={disabled || copying} onClick={() => copy(true)}>
+            复制 Secret
+          </Button>
+        </div>
+      </div>
+      {url ? (
+        <code className="mono webhook-url">{url}</code>
+      ) : (
+        <small>请从公网 HTTPS 地址打开管理台以获取 Webhook 地址。</small>
+      )}
+      <Note value={feedback} />
+    </div>
   );
 }
-export function GitlabForm({ api, initial }) {
-  const [config, setConfig] = useState(initial),
-    [url, setUrl] = useState(''),
-    [token, setToken] = useState(''),
-    [secret, setSecret] = useState(''),
-    [reveal, setReveal] = useState(false);
-  const op = useSettings(api, '/api/admin/gitlab', (r) => {
-    setConfig(r);
-    setUrl('');
-    setToken('');
-    setSecret('');
-    setReveal(false);
-  });
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void op.run('save', {
-          url: url.trim(),
-          token: token.trim(),
-          webhookSecret: secret.trim(),
-        });
-      }}
-      onChange={op.clear}
-    >
-      <Field
-        id="gitlab-url"
-        label="GitLab 地址"
-        hint="留空保留当前地址。自建实例填写 HTTPS 根地址。更换实例时，请同时填写该实例的新令牌和新 Webhook Secret。"
-      >
-        <Input
-          id="gitlab-url"
-          aria-describedby="gitlab-url-hint"
-          type="url"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://gitlab.com"
-        />
-      </Field>
-      <Field
-        id="gitlab-token"
-        label="GitLab 令牌"
-        hintSuccess={config.tokenConfigured}
-        hint={
-          config.tokenConfigured
-            ? '已保存' + (config.tokenSuffix ? ' · 尾号 ' + config.tokenSuffix : '') + '。留空保留原令牌。'
-            : '个人或项目访问令牌（需 api 与 read_repository 权限）。保存后不再显示。'
-        }
-      >
-        <Input
-          id="gitlab-token"
-          aria-describedby="gitlab-token-hint"
-          type="password"
-          autoComplete="new-password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          placeholder={config.tokenConfigured ? '输入新令牌以替换' : '输入 GitLab 令牌'}
-        />
-      </Field>
-      <Field
-        id="gitlab-webhook-secret"
-        label="Webhook Secret"
-        hintSuccess={config.secretConfigured}
-        hint={
-          config.secretConfigured
-            ? '已保存。留空保留原 Secret；更换后要同步改 GitLab webhook 里的 Secret token。'
-            : '8 位以上随机字符，与 GitLab webhook 的 Secret token 一致。可点“随机生成”并先复制。'
-        }
-      >
-        <Input
-          id="gitlab-webhook-secret"
-          aria-describedby="gitlab-webhook-secret-hint"
-          type={reveal ? 'text' : 'password'}
-          autoComplete="new-password"
-          value={secret}
-          onChange={(e) => setSecret(e.target.value)}
-          placeholder={config.secretConfigured ? '输入新 Secret 以替换' : '输入 Webhook Secret'}
-          addonAfter={
-            <Button
-              type="link"
-              size="small"
-              htmlType="button"
-              onClick={() => {
-                setSecret(randomSecret((bytes) => crypto.getRandomValues(bytes)));
-                setReveal(true);
-                op.clear();
-              }}
-            >
-              随机生成
-            </Button>
+
+export function PlatformForm({ api, platform, initial, onConfigChange, onRepositoriesChange }) {
+  const gitlab = platform === 'gitlab';
+  const label = gitlab ? 'GitLab' : 'GitHub';
+  const path = '/api/admin/' + platform;
+  const [config, setConfig] = useState(initial);
+  const [url, setUrl] = useState('');
+  const [token, setToken] = useState('');
+  const [repos, setRepos] = useState(null);
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState('load');
+  const [connection, setConnection] = useState('');
+  const [note, setNote] = useState(null);
+  const [expanded, setExpanded] = useState('');
+  const [modal, modalContext] = Modal.useModal();
+  const tokenInputRef = useRef(null);
+  const urlInputRef = useRef(null);
+  const editing = Boolean(token || url);
+  const isBusy = Boolean(busy);
+  const locked = isBusy || editing;
+
+  useEffect(() => {
+    let current = true;
+    async function load() {
+      try {
+        const data = await api.get(path + '/repositories' + (initial.tokenConfigured ? '' : '?local=true'));
+        if (current) setRepos({ ...data, page: 1 });
+      } catch (error) {
+        if (!current) return;
+        setNote({ kind: 'error', text: error.message });
+        if (initial.tokenConfigured && error.status !== 401) {
+          try {
+            const local = await api.get(path + '/repositories?local=true');
+            if (current) setRepos({ ...local, page: 1 });
+          } catch (fallbackError) {
+            if (current) setNote({ kind: 'error', text: fallbackError.message });
           }
-        />
-      </Field>
-      <Buttons busy={op.busy} />
-      <Note value={op.note} />
-    </form>
+        }
+      } finally {
+        if (current) setBusy('');
+      }
+    }
+    void load();
+    return () => { current = false; };
+  }, [api, initial.tokenConfigured, path]);
+
+  async function connect(event) {
+    event.preventDefault();
+    if (isBusy) return;
+    const check = validateConnectInput({ gitlab, token, url, config });
+    if (!check.ok) {
+      modal.warning({
+        title: check.title,
+        content: check.content,
+        okText: '知道了',
+        afterClose: () => {
+          if (check.field === 'url') urlInputRef.current?.focus();
+          else if (check.field === 'token') tokenInputRef.current?.focus();
+        },
+      });
+      return;
+    }
+    if (
+      gitlab &&
+      check.switched &&
+      repos?.items.some((item) => item.enabled) &&
+      !window.confirm(
+        '切换 GitLab 实例后需要重新勾选项目，旧实例的 Webhook 需在原项目中清理。确认切换？',
+      )
+    )
+      return;
+    setBusy('connect');
+    setNote(null);
+    setExpanded('');
+    try {
+      const body = { token: token.trim() };
+      if (gitlab) body.url = url.trim();
+      const version = gitlab && repos?.connectionId ? '?connectionId=' + repos.connectionId : '';
+      const result = await api.post(path + '/connect' + version, body, {
+        timeoutMs: CONNECT_TIMEOUT_MS,
+      });
+      setConfig(result.config);
+      setConnection(result.message);
+      setRepos({ ...result.repositories, page: 1 });
+      setQuery('');
+      setToken('');
+      setUrl('');
+      onConfigChange?.(result.config);
+      onRepositoriesChange?.();
+      modal.success({
+        title: '连接成功',
+        content: result.message || `已成功连接 ${label}。`,
+        okText: '知道了',
+      });
+    } catch (error) {
+      if (error.status === 401) return;
+      const dialog = connectErrorModal(error, label);
+      setNote({
+        kind: dialog.kind === 'warning' ? 'warning' : 'error',
+        text: dialog.content,
+      });
+      modal[dialog.kind]({
+        title: dialog.title,
+        content: dialog.content,
+        okText: '知道了',
+      });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function more() {
+    setBusy('more');
+    setNote(null);
+    try {
+      const page = repos.page + 1;
+      const data = await api.get(`${path}/repositories?page=${page}&connectionId=${repos.connectionId}`);
+      setRepos({ ...data, page, items: mergeRepos(repos.items, data.items) });
+    } catch (error) {
+      setNote({ kind: 'error', text: error.message });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function toggle(item, enabled) {
+    if (locked) return;
+    setBusy(item.canonical);
+    setNote(null);
+    try {
+      const result = await api.post(path + '/repositories/connect', {
+        repository: item.fullName,
+        enabled,
+        connectionId: repos.connectionId,
+      });
+      setRepos({
+        ...repos,
+        items: repos.items.map((repo) => ({
+          ...repo,
+          enabled: result.repositories.includes(repo.canonical),
+        })),
+      });
+      const kind = connectNoticeKind(result.webhookStatus);
+      setExpanded(result.enabled && kind !== 'success' ? item.canonical : '');
+      setNote({ kind, text: item.fullName + '：' + result.message });
+      onRepositoriesChange?.(result.repositories);
+    } catch (error) {
+      setNote({ kind: 'error', text: item.fullName + '：' + error.message });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  const visible = filterPlatformRepos(repos?.items, query);
+  return (
+    <>
+      {modalContext}
+      <form onSubmit={connect} onChange={() => setNote(null)} noValidate>
+        {gitlab && (
+          <Field
+            id="gitlab-url"
+            label="GitLab 地址"
+            hint={`当前实例为 ${config.url}。切换实例需用新令牌，并重新勾选 GitLab 项目。`}
+          >
+            <Input
+              ref={urlInputRef}
+              id="gitlab-url"
+              aria-describedby="gitlab-url-hint"
+              type="url"
+              value={url}
+              disabled={isBusy}
+              onChange={(event) => setUrl(event.target.value)}
+              placeholder="https://gitlab.com"
+            />
+          </Field>
+        )}
+        <Field
+          id={platform + '-token'}
+          label={label + ' 令牌'}
+          hint={gitlab
+            ? '需要 api 和 read_repository 权限。自动配置 Webhook 需要项目管理权限。'
+            : '需要 Contents 只读和 Pull requests 读写权限。可选 Webhooks 读写权限用于自动配置。'}
+        >
+          <Input
+            ref={tokenInputRef}
+            id={platform + '-token'}
+            aria-describedby={platform + '-token-hint'}
+            type="password"
+            autoComplete="new-password"
+            disabled={isBusy}
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            placeholder={config.tokenConfigured ? '留空使用已保存的令牌' : '输入 ' + label + ' 令牌'}
+          />
+        </Field>
+        <div className="actions">
+          <Button type="primary" htmlType="submit" disabled={isBusy} loading={busy === 'connect'}>
+            连接
+          </Button>
+          {!editing && connection && <span role="status">{connection}</span>}
+        </div>
+      </form>
+      <Note value={note} />
+      {busy === 'load' && <p className="sub">正在读取仓库…</p>}
+      {repos && (config.tokenConfigured || repos.items.length > 0) && (
+        <div className="repo-picker">
+          <div className="repo-picker-head">
+            <b>评审仓库</b>
+            <small>{editing ? '请先连接新令牌或清空输入。' : '最多启用 100 个仓库，权限不足时可手动配置 Webhook。'}</small>
+          </div>
+          <Input
+            allowClear
+            placeholder={repos.truncated ? `搜索已加载的 ${label} 仓库` : `搜索 ${label} 仓库`}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {visible.length === 0 ? (
+            <p className="sub repo-picker-empty">没有匹配的仓库。</p>
+          ) : (
+            <ul className="repo-picker-list">
+              {visible.map((item) => (
+                <li key={item.canonical} className="repo-picker-row">
+                  <div className="repo-picker-meta">
+                    <span className="mono">{item.fullName}</span>
+                    {item.privateRepo != null && (
+                      <span className="repo-badge">{item.privateRepo ? '私有' : '公开'}</span>
+                    )}
+                  </div>
+                  <div className="webhook-actions">
+                    {item.enabled && (
+                      <Button
+                        type="link"
+                        size="small"
+                        disabled={locked}
+                        aria-expanded={expanded === item.canonical}
+                        onClick={() => setExpanded(expanded === item.canonical ? '' : item.canonical)}
+                      >
+                        手动配置
+                      </Button>
+                    )}
+                    <Switch
+                      checked={item.enabled}
+                      loading={busy === item.canonical}
+                      disabled={locked || (!config.tokenConfigured && !item.enabled)}
+                      aria-label={`启用 ${item.fullName}`}
+                      onChange={(checked) => toggle(item, checked)}
+                    />
+                  </div>
+                  {item.enabled && expanded === item.canonical && (
+                    <ManualWebhook
+                      api={api}
+                      platform={platform}
+                      item={item}
+                      connectionId={repos.connectionId}
+                      url={repos.webhookUrl}
+                      disabled={locked}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {repos.truncated && (
+            <Button disabled={locked} loading={busy === 'more'} onClick={more}>
+              加载更多仓库
+            </Button>
+          )}
+        </div>
+      )}
+    </>
   );
 }
-export function ModelForm({ api, initial }) {
+export function ModelForm({ api, initial, onSaved }) {
   const [model, setModel] = useState(initial),
     [key, setKey] = useState('');
   const op = useSettings(api, '/api/admin/model', (r) => {
     setModel(r);
     setKey('');
+    onSaved?.(r);
   });
   return (
     <form
@@ -300,7 +454,7 @@ export function ModelForm({ api, initial }) {
     </form>
   );
 }
-export function NotificationForm({ api, initial }) {
+export function NotificationForm({ api, initial, onSaved }) {
   const [config, setConfig] = useState(initial),
     [smtpPassword, setSmtpPassword] = useState(''),
     [clearPassword, setClearPassword] = useState(false);
@@ -308,6 +462,7 @@ export function NotificationForm({ api, initial }) {
     setConfig(r);
     setSmtpPassword('');
     setClearPassword(false);
+    onSaved?.(r);
   });
   const smtp = config.smtp;
   const updateSmtp = (field, value) =>
@@ -455,38 +610,151 @@ export function NotificationForm({ api, initial }) {
     </form>
   );
 }
-export function RepositoryForm({ api, initial }) {
-  const [text, setText] = useState(initial.repositories.join('\n'));
-  const op = useSettings(api, '/api/admin/repositories', (r) =>
-    setText(r.repositories.join('\n')),
-  );
-  const names = text
-    .split(/[\s,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+
+export function WebhookNotificationForm({ api, initial, onSaved }) {
+  const [config, setConfig] = useState(initial),
+    [secret, setSecret] = useState(''),
+    [clearSecret, setClearSecret] = useState(false);
+  const op = useSettings(api, '/api/admin/notification/webhook', (r) => {
+    setConfig(r);
+    setSecret('');
+    setClearSecret(false);
+    onSaved?.(r);
+  });
+  const authType = config.authType || 'STANDARD_WEBHOOKS';
+  const needsSecret = authType !== 'NONE';
   return (
     <form
       onSubmit={(e) => {
-        e.preventDefault();
-        void op.run('save', { repositories: names });
+        const mode = actions(e);
+        void op.run(mode, {
+          enabled: Boolean(config.enabled),
+          url: (config.url || '').trim(),
+          authType,
+          secret,
+          clearSecret,
+          includeEvidence: Boolean(config.includeEvidence),
+        });
       }}
       onChange={op.clear}
     >
+      <div className="switch-row">
+        <div>
+          <b>启用 Webhook 通知</b>
+          <p className="sub">
+            与邮件通知相互独立，可同时启用；开启后每次评审结束都会推送结构化 JSON（含 <code>results</code>、分支流向与 <code>headSha</code>）。
+          </p>
+        </div>
+        <Switch
+          checked={Boolean(config.enabled)}
+          aria-label="启用 Webhook 通知"
+          onChange={(checked) => setConfig({ ...config, enabled: checked })}
+        />
+      </div>
       <Field
-        id="repositories"
-        label="仓库全名（GitHub：owner/repo；GitLab：gitlab:group/project，每行一个）"
-        hint={'已填写 ' + names.length + ' 个，最多 100 个。GitLab 支持多级子组；保存后下一次 PR/MR 事件起生效。'}
+        id="webhook-notify-url"
+        label="Webhook 接收地址"
+        hint="在 Grok Bot 的 Automations / Routines 中新建 Webhook 触发器即可获取 HTTPS 接收地址。"
       >
-        <Input.TextArea
-          id="repositories"
-          aria-describedby="repositories-hint"
-          rows={4}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={'your-org/your-repo\ngitlab:group/sub-group/project'}
+        <Input
+          id="webhook-notify-url"
+          aria-describedby="webhook-notify-url-hint"
+          type="url"
+          required={Boolean(config.enabled)}
+          value={config.url || ''}
+          autoComplete="off"
+          placeholder="https://api.grok.com/v1/automations/webhook/..."
+          onChange={(e) => setConfig({ ...config, url: e.target.value })}
         />
       </Field>
-      <Buttons busy={op.busy} />
+      <fieldset>
+        <legend>鉴权方式</legend>
+        <Radio.Group
+          value={authType}
+          onChange={(e) => {
+            setConfig({ ...config, authType: e.target.value });
+            if (e.target.value === 'NONE') setSecret('');
+          }}
+          aria-describedby="webhook-auth-hint"
+        >
+          <Radio value="STANDARD_WEBHOOKS">Standard Webhooks（whsec_ 签名）</Radio>
+          <Radio value="BEARER">Bearer Token</Radio>
+          <Radio value="NONE">无鉴权</Radio>
+        </Radio.Group>
+        <p id="webhook-auth-hint" className="smtp-hint">
+          {authType === 'STANDARD_WEBHOOKS'
+            ? '发送 webhook-id、webhook-timestamp 与 webhook-signature（v1,HMAC-SHA256），适配官方 Grok Bot 自动化触发器。'
+            : authType === 'BEARER'
+              ? '发送 Authorization: Bearer <密钥> 请求头。'
+              : '不附加鉴权请求头，仅建议用于带私有令牌参数的受控地址。'}
+        </p>
+      </fieldset>
+      {needsSecret && (
+        <>
+          <Field
+            id="webhook-notify-secret"
+            label={authType === 'STANDARD_WEBHOOKS' ? 'Signing Secret' : 'Bearer Token'}
+            hintSuccess={config.secretConfigured}
+            hint={
+              config.secretConfigured
+                ? '已保存' +
+                  (config.secretSuffix ? ' · 尾号 ' + config.secretSuffix : '') +
+                  '。留空保留原密钥。'
+                : authType === 'STANDARD_WEBHOOKS'
+                  ? '填写 Grok Bot 生成的 whsec_ 开头密钥（保存后加密存储）。'
+                  : '填写接收端要求的 Bearer 密钥（保存后加密存储）。'
+            }
+          >
+            <Input
+              id="webhook-notify-secret"
+              aria-describedby="webhook-notify-secret-hint"
+              type="password"
+              required={Boolean(config.enabled) && !config.secretConfigured}
+              autoComplete="new-password"
+              disabled={clearSecret}
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              placeholder={
+                config.secretConfigured
+                  ? '输入新密钥以替换'
+                  : authType === 'STANDARD_WEBHOOKS'
+                    ? 'whsec_...'
+                    : '输入 Bearer Token'
+              }
+            />
+          </Field>
+          {config.secretConfigured && (
+            <Checkbox
+              checked={clearSecret}
+              onChange={(e) => {
+                setClearSecret(e.target.checked);
+                if (e.target.checked) setSecret('');
+              }}
+            >
+              清除已保存的 Webhook 密钥
+            </Checkbox>
+          )}
+        </>
+      )}
+      <div className="field">
+        <Checkbox
+          checked={Boolean(config.includeEvidence)}
+          onChange={(e) =>
+            setConfig({ ...config, includeEvidence: e.target.checked })
+          }
+        >
+          推送内容包含问题代码证据行（默认关闭，关闭时仅推问题描述与修改建议）
+        </Checkbox>
+      </div>
+      <div className="channel-note">
+        <b>推送载荷说明（适配人工确认后合并）</b>
+        <p>
+          包含 <code>platform</code>、<code>repository</code>、<code>prNumber</code>、<code>prUrl</code>、
+          <code>sourceBranch</code>、<code>targetBranch</code>、<code>headSha</code>、<code>status</code>、
+          <code>counts</code>、<code>results</code>（意见列表）与 <code>summaryText</code>。
+        </p>
+      </div>
+      <Buttons busy={op.busy} testText="发送测试通知" />
       <Note value={op.note} />
     </form>
   );

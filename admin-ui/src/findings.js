@@ -24,6 +24,12 @@ export function repositoryLabel(record) {
 export function prLabel(record) {
   return repositoryLabel(record) + (record.platform === 'GITLAB' ? ' !' : ' #') + record.number;
 }
+export function branchFlow(record) {
+  const src = (record?.sourceBranch || '').trim();
+  const dst = (record?.targetBranch || '').trim();
+  if (src && dst) return `${src} → ${dst}`;
+  return src || dst || '';
+}
 export function ruleLabel(rule) {
   if (typeof rule === 'string' && rule.startsWith('REPO:')) {
     return '仓库规则 ' + rule.slice(5);

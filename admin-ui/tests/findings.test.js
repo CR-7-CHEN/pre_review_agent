@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  branchFlow,
   location,
   prLabel,
   ruleLabel,
@@ -76,4 +77,11 @@ test('子智能体执行情况：完成、跳过、失败、已取消分别显�
     name: '仓库专属规则', status: 'CANCELLED', text: '已取消：因「风格与聚焦」失败已取消 · 3 次调用 · 1.5 秒',
   });
   assert.equal(subagentLine({ ...base, name: 'security', skipped: false }).status, 'SUCCESS');
+});
+
+test('分支流向：同时存在源分支与目标分支时显示箭头，兼容旧记录缺省值', () => {
+  assert.equal(branchFlow({ sourceBranch: 'feature/login', targetBranch: 'main' }), 'feature/login → main');
+  assert.equal(branchFlow({ sourceBranch: 'feature/only' }), 'feature/only');
+  assert.equal(branchFlow({ targetBranch: 'main' }), 'main');
+  assert.equal(branchFlow({}), '');
 });

@@ -5,9 +5,10 @@ export function useLoad(api, path) {
   const [version, setVersion] = useState(0);
   const [state, setState] = useState({ loading: true });
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
+  const setData = useCallback((data) => setState({ data }), []);
   useEffect(() => {
     let current = true;
-    setState({ loading: true });
+    setState((prev) => (prev.data ? { ...prev, refreshing: true } : { loading: true }));
     api
       .get(path)
       .then((data) => current && setState({ data }))
@@ -16,8 +17,9 @@ export function useLoad(api, path) {
       current = false;
     };
   }, [api, path, version]);
-  return { ...state, refresh };
+  return { ...state, refresh, setData };
 }
+
 export function Load({ state, children }) {
   if (state.loading)
     return (
@@ -36,6 +38,7 @@ export function Load({ state, children }) {
     );
   return children(state.data);
 }
+
 export function Note({ value }) {
   return value ? (
     <div
@@ -46,51 +49,73 @@ export function Note({ value }) {
     </div>
   ) : null;
 }
-export function Panel({ n, title, subtitle, extra, children }) {
+
+export function StatusPill({ tone = 'muted', children }) {
   return (
-    <section className="panel" aria-labelledby={'panel-' + n}>
+    <span className={'status-pill ' + tone}>
+      <i aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+
+export function Panel({ n, title, subtitle, badge, extra, className = '', children }) {
+  const headingId = 'panel-' + (n || title);
+  return (
+    <section
+      className={className ? 'panel ' + className : 'panel'}
+      aria-labelledby={headingId}
+    >
       <div className="panelhead">
-        <div>
-          <span className="section-index">{n}</span>
-          <h2 id={'panel-' + n}>{title}</h2>
+        <div className="panelhead-title">
+          {n && <span className="section-index">{n}</span>}
+          <h2 id={headingId}>{title}</h2>
+          {badge}
         </div>
-        {extra}
+        {extra && <div className="panelhead-extra">{extra}</div>}
       </div>
       {subtitle && <p className="sub">{subtitle}</p>}
       {children}
     </section>
   );
 }
+
 export function Field({ id, label, hint, hintSuccess, children }) {
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
       {children}
       {hint && (
-        <small id={id + '-hint'} className={hintSuccess ? 'hint-success' : undefined}>
+        <small
+          id={id + '-hint'}
+          className={hintSuccess ? 'hint-success' : undefined}
+        >
           {hint}
         </small>
       )}
     </div>
   );
 }
+
 export function Brand() {
   return (
     <span className="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true">
-        <g
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M9 10v12m14-12v2a6 6 0 01-6 6h-2a6 6 0 00-6 5" />
-          <circle cx="9" cy="7" r="3" />
-          <circle cx="23" cy="7" r="3" />
-          <circle cx="9" cy="25" r="3" />
-        </g>
-      </svg>
+      <span className="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32">
+          <g
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M9 10v12m14-12v2a6 6 0 01-6 6h-2a6 6 0 00-6 5" />
+            <circle cx="9" cy="7" r="3" />
+            <circle cx="23" cy="7" r="3" />
+            <circle cx="9" cy="25" r="3" />
+          </g>
+        </svg>
+      </span>
       <b>PR 评审助手</b>
     </span>
   );

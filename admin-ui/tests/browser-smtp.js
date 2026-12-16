@@ -12,7 +12,7 @@ async page => {
     if(path==='admin/reviews')return json({items:[],total:0,page:1,size:10});
     if(path==='admin/github')return json({tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
     if(path==='admin/gitlab')return json({url:'https://gitlab.com',tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
-    if(path==='admin/repositories')return json({repositories:[]});
+    if (path.endsWith('/repositories')) return json({items: [], truncated: false});
     if(path==='admin/model')return json({baseUrl:'',modelId:'',apiKeySuffix:'',configured:false});
     if(path==='admin/notification/test'){submitted.push({mode:'test',...body()});return json({ok:false,code:'SMTP_FAILURE',message:'测试服务器拒绝连接。'});}
     if(path==='admin/notification'){

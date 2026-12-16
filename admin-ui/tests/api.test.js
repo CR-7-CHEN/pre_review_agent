@@ -115,3 +115,28 @@ test('/pr/ 下仅管理请求的 401 触发过期处理，认证请求不触发'
   assert.equal(expired, 1);
   assert.ok(calls.every((url) => url.startsWith('/pr/api/')));
 });
+test('支持请求超时中止并将 504 识别为 TIMEOUT', async () => {
+  const api = createApi(async (url, config) => {
+    if (url.endsWith('/csrf')) {
+      return reply({ token: 't', headerName: 'X-CSRF-TOKEN' });
+    }
+    if (url.endsWith('/slow')) {
+      return new Promise((_, reject) => {
+        config.signal?.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    }
+    return reply({}, 504);
+  });
+  await assert.rejects(
+    api.post('/api/admin/github/slow', {}, { timeoutMs: 25 }),
+    (err) => err.code === 'TIMEOUT' && err.message.includes('超时'),
+  );
+  await assert.rejects(
+    api.post('/api/admin/github/gateway-timeout', {}),
+    (err) => err.status === 504 && err.code === 'TIMEOUT' && err.message.includes('超时'),
+  );
+});

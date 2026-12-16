@@ -102,13 +102,15 @@ public class ReviewService {
         List<SubagentReview.SubagentMetric> subagentMetrics=List.of();
         Pull pull=job;
         Archive.Session session=null;
-        String reviewedTarget=null;
+        String reviewedSource=null,reviewedTarget=null;
         NotificationSettings notification=settings.notificationSnapshot();
+        WebhookNotificationSettings webhookNotification=settings.webhookNotificationSnapshot();
         Deadlines deadlines=new Deadlines(Thread.currentThread(),policy.seconds*1000L);
         AtomicBoolean expired=deadlines.model,publishExpired=deadlines.publish;
         try {
             PlatformClient.Info info=awaitDiffInfo(job,active,expired);
             pull=info.pull();
+            reviewedSource=info.sourceBranch();
             reviewedTarget=info.targetBranch();
             session=archive.load(pull);
             boolean retargeted=session.head!=null && (session.targetBranch==null || !session.targetBranch.equals(reviewedTarget));
@@ -204,6 +206,8 @@ public class ReviewService {
             else {
                 try {
                     PlatformClient.Info info=platform.info(pull);
+                    if(reviewedSource==null)reviewedSource=info.sourceBranch();
+                    if(reviewedTarget==null)reviewedTarget=info.targetBranch();
                     if(eligible(info) && info.pull().head().equals(pull.head()) && active.getAsBoolean()
                             && (reviewedTarget==null || Objects.equals(reviewedTarget,info.targetBranch()))) {
                         if(session==null)session=archive.load(pull);
@@ -222,8 +226,11 @@ public class ReviewService {
             List<Archive.Issue> issues=notices.stream().map(Notice::issue).toList();
             var record=new Archive.Record(UUID.randomUUID().toString(),pull.repository(),pull.number(),pull.head(),status,
                 start.toString(),duration,calls.get(),issues.size(),failure,List.copyOf(issues),List.copyOf(discarded),
-                ruleStats,subagentMetrics,pull.platform().name(),pull.gitlabOrigin());
-            try { ledger.commit(pull,session,record,notification,statusLabel(status),notificationText(pull,status,failure,notices)); }
+                ruleStats,subagentMetrics,pull.platform().name(),pull.gitlabOrigin(),reviewedSource,reviewedTarget);
+            String bodyText=notificationText(pull,status,failure,notices);
+            WebhookNotificationPayload webhookPayload=webhookNotification!=null && webhookNotification.enabled()
+                ? webhookPayload(pull,record,notices,bodyText,webhookNotification.includeEvidence()) : null;
+            try { ledger.commit(pull,session,record,notification,statusLabel(status),bodyText,webhookNotification,webhookPayload); }
             catch(java.io.IOException e){throw new IllegalStateException("评审结果保存失败");}
         }
     }
@@ -349,6 +356,30 @@ public class ReviewService {
                 text.append("\n  建议：").append(omitEvidence(notice.suggestion(),notice.evidence()).strip().replace("\n","\n    "));
         }
         return text.toString();
+    }
+    private static WebhookNotificationPayload webhookPayload(Pull pull,Archive.Record record,List<Notice> notices,String summaryText,boolean includeEvidence) {
+        List<WebhookNotificationPayload.ResultItem> results=new ArrayList<>(notices.size());
+        for(var notice:notices) {
+            var issue=notice.issue();
+            boolean line=issue.line()!=null;
+            String rawSuggestion=notice.suggestion()==null?"":notice.suggestion().strip();
+            String suggestion=rawSuggestion.isEmpty()?null:(includeEvidence?rawSuggestion:omitEvidence(rawSuggestion,notice.evidence()));
+            String evidence=includeEvidence && notice.evidence()!=null && !notice.evidence().isBlank()?notice.evidence():null;
+            results.add(new WebhookNotificationPayload.ResultItem(
+                line?"LINE":"PR",issue.severity(),issue.rule(),
+                line?issue.path():null,line?issue.line():null,line?null:issue.files(),
+                issue.problem(),suggestion,evidence));
+        }
+        List<WebhookNotificationPayload.SubagentItem> subagents=record.subagents().stream()
+            .map(m->new WebhookNotificationPayload.SubagentItem(
+                m.name(),SubagentReview.label(m.name()),m.status(),m.findingCount(),
+                m.failure()==null||m.failure().isBlank()?null:m.failure()))
+            .toList();
+        return new WebhookNotificationPayload(
+            "pr_review.completed",record.id(),record.platform(),record.repository(),record.number(),pull.url(),
+            record.sourceBranch(),record.targetBranch(),record.head(),record.status(),statusLabel(record.status()),
+            record.startedAt(),record.durationMs(),WebhookNotificationPayload.severityCounts(results),
+            results,subagents,record.failure(),summaryText);
     }
     /** 总时限只约束到拿到模型结果为止；之后统一进入发布阶段，截止于总时限到期后再加发布宽限（SUB-07）。 */
     private static final class Deadlines {

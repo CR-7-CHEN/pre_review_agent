@@ -1,0 +1,320 @@
+package dev.prreview.notify;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import dev.prreview.admin.*;
+import dev.prreview.agent.RuleWorkspace;
+import dev.prreview.finding.*;
+import dev.prreview.platform.PlatformClient;
+import dev.prreview.review.*;
+import dev.prreview.storage.JsonStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+class WebhookNotificationTest {
+    @TempDir Path dir;
+    final ObjectMapper mapper = new ObjectMapper();
+    final String masterKey = Base64.getEncoder().encodeToString(new byte[32]);
+
+    @Test void standardWebhooksSigningAndBearerAuthAndRedirectProtection() throws Exception {
+        byte[] rawKey = "grok-bot-signing-key-32-bytes-ok".getBytes(StandardCharsets.UTF_8);
+        String whsec = "whsec_" + Base64.getEncoder().encodeToString(rawKey);
+        AtomicReference<String> receivedBody = new AtomicReference<>();
+        AtomicReference<Map<String, String>> receivedHeaders = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/grok", ex -> {
+            receivedBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            Map<String, String> headers = new HashMap<>();
+            ex.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), String.join(",", v)));
+            receivedHeaders.set(headers);
+            ex.sendResponseHeaders(200, -1);
+            ex.close();
+        });
+        server.createContext("/unauthorized", ex -> {
+            ex.sendResponseHeaders(401, -1);
+            ex.close();
+        });
+        server.createContext("/redirect", ex -> {
+            ex.getResponseHeaders().add("Location", "http://127.0.0.1:" + server.getAddress().getPort() + "/grok");
+            ex.sendResponseHeaders(302, -1);
+            ex.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            Clock fixedClock = Clock.fixed(Instant.ofEpochSecond(1765872000L), ZoneOffset.UTC);
+            var sender = new WebhookNotificationSender(
+                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+                fixedClock,
+                () -> "msg_fixed123"
+            );
+
+            String json = mapper.writeValueAsString(WebhookNotificationPayload.testPayload());
+            sender.send(new WebhookNotificationSettings(true, base + "/grok", WebhookNotificationSettings.AuthType.STANDARD_WEBHOOKS, whsec, false), json);
+
+            assertThat(receivedBody.get()).isEqualTo(json);
+            assertThat(receivedHeaders.get().get("webhook-id")).isEqualTo("msg_fixed123");
+            assertThat(receivedHeaders.get().get("webhook-timestamp")).isEqualTo("1765872000");
+
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(rawKey, "HmacSHA256"));
+            String expectedSig = "v1," + Base64.getEncoder().encodeToString(
+                mac.doFinal(("msg_fixed123.1765872000." + json).getBytes(StandardCharsets.UTF_8)));
+            assertThat(receivedHeaders.get().get("webhook-signature")).isEqualTo(expectedSig);
+
+            sender.send(new WebhookNotificationSettings(true, base + "/grok", WebhookNotificationSettings.AuthType.BEARER, "bearer_secret_999", false), json);
+            assertThat(receivedHeaders.get().get("authorization")).isEqualTo("Bearer bearer_secret_999");
+
+            assertThatThrownBy(() -> sender.send(
+                new WebhookNotificationSettings(true, base + "/unauthorized", WebhookNotificationSettings.AuthType.BEARER, "bearer_secret_999", false), json))
+                .isInstanceOf(NotificationException.class)
+                .hasMessageContaining("鉴权失败")
+                .hasMessageNotContaining("bearer_secret_999");
+
+            assertThatThrownBy(() -> sender.send(
+                new WebhookNotificationSettings(true, base + "/redirect", WebhookNotificationSettings.AuthType.BEARER, "bearer_secret_999", false), json))
+                .isInstanceOf(NotificationException.class)
+                .hasMessageContaining("重定向");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void webhookApiEncryptsSecretStaysIndependentFromEmailAndValidatesInputs() throws Exception {
+        var settings = new SettingsService(dir, masterKey, new JsonStore(mapper));
+        var notifications = mock(NotificationService.class);
+        var mvc = MockMvcBuilders.standaloneSetup(
+            new SettingsController(settings, mock(ModelProbe.class), notifications)).build();
+
+        String whsec = "whsec_" + Base64.getEncoder().encodeToString("secret-key-bytes-1234".getBytes(StandardCharsets.UTF_8));
+        String draftWhsec = "whsec_" + Base64.getEncoder().encodeToString("draft-key-bytes-5678".getBytes(StandardCharsets.UTF_8));
+
+        mvc.perform(get("/api/admin/notification/webhook"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.enabled").value(false))
+            .andExpect(jsonPath("$.configured").value(false));
+
+        String body = mapper.writeValueAsString(Map.of(
+            "enabled", true,
+            "url", "https://api.grok.com/v1/automations/webhook/ep_123",
+            "authType", "STANDARD_WEBHOOKS",
+            "secret", whsec,
+            "clearSecret", false,
+            "includeEvidence", true
+        ));
+        var saved = mvc.perform(put("/api/admin/notification/webhook").contentType("application/json").content(body))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.enabled").value(true))
+            .andExpect(jsonPath("$.configured").value(true))
+            .andExpect(jsonPath("$.secretConfigured").value(true))
+            .andExpect(jsonPath("$.includeEvidence").value(true))
+            .andExpect(jsonPath("$.secret").doesNotExist())
+            .andReturn();
+        assertThat(saved.getResponse().getContentAsString()).doesNotContain(whsec);
+        assertThat(Files.readString(dir.resolve("settings.json"))).doesNotContain(whsec);
+
+        // 保存邮件配置不得覆盖 Webhook 通知配置
+        String emailBody = mapper.writeValueAsString(Map.of("method", "EMAIL", "recipient", "dev@example.invalid",
+            "smtp", Map.of("host", "smtp.example.invalid", "port", 465, "from", "bot@example.invalid",
+                "username", "bot", "password", "smtp-pass", "security", "TLS")));
+        mvc.perform(put("/api/admin/notification").contentType("application/json").content(emailBody))
+            .andExpect(status().isOk());
+        assertThat(settings.webhookNotificationSnapshot().enabled()).isTrue();
+        assertThat(settings.webhookNotificationSnapshot().secret()).isEqualTo(whsec);
+
+        // 测试接口使用草稿参数且不改动已保存配置
+        String draftBody = mapper.writeValueAsString(Map.of(
+            "enabled", false,
+            "url", "https://api.grok.com/v1/automations/webhook/draft",
+            "authType", "STANDARD_WEBHOOKS",
+            "secret", draftWhsec,
+            "clearSecret", false,
+            "includeEvidence", false
+        ));
+        mvc.perform(post("/api/admin/notification/webhook/test").contentType("application/json").content(draftBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ok").value(true));
+        var captor = ArgumentCaptor.forClass(WebhookNotificationSettings.class);
+        verify(notifications).sendWebhookTest(captor.capture());
+        assertThat(captor.getValue().url()).isEqualTo("https://api.grok.com/v1/automations/webhook/draft");
+        assertThat(captor.getValue().secret()).isEqualTo(draftWhsec);
+        assertThat(settings.webhookNotificationSnapshot().url()).isEqualTo("https://api.grok.com/v1/automations/webhook/ep_123");
+
+        // 校验非 HTTPS 与非法 Base64 whsec_ 密钥
+        mvc.perform(put("/api/admin/notification/webhook").contentType("application/json")
+                .content(body.replace("https://", "http://")))
+            .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/admin/notification/webhook").contentType("application/json")
+                .content(body.replace(whsec, "whsec_not-valid-base64!!!")))
+            .andExpect(status().isBadRequest());
+    }
+
+    @Test void outcomeLedgerDeliversEmailAndWebhookIndependentlyAndEncryptsOutbox() throws Exception {
+        var store = new JsonStore(mapper);
+        var policy = new Policy(new MockEnvironment().withProperty("APP_DATA_DIR", dir.toString())
+            .withProperty("GITHUB_TOKEN", "fixture").withProperty("GITHUB_WEBHOOK_SECRET", "fixture"));
+        var archive = new Archive(policy, mapper);
+        var cipher = new SecretCipher(masterKey);
+
+        List<String> webhookDeliveries = new CopyOnWriteArrayList<>();
+        List<String> outboxOnDisk = new CopyOnWriteArrayList<>();
+        Path outboxDir = dir.resolve("outbox");
+        var emailSettings = new NotificationSettings(NotificationSettings.Method.EMAIL, "dev@example.invalid");
+        String whsec = "whsec_" + Base64.getEncoder().encodeToString("outbox-secret-key".getBytes(StandardCharsets.UTF_8));
+        var webhookSettings = new WebhookNotificationSettings(true, "https://api.grok.com/v1/automations/webhook/ep",
+            WebhookNotificationSettings.AuthType.STANDARD_WEBHOOKS, whsec, false);
+
+        var service = new NotificationService(
+            (n, subject, text) -> { throw new NotificationException("邮件通知发送失败，请核对 SMTP 配置"); },
+            (hook, payloadJson) -> {
+                try (var files = Files.list(outboxDir)) {
+                    files.forEach(p -> {
+                        try { outboxOnDisk.add(Files.readString(p)); } catch (IOException e) { throw new AssertionError(e); }
+                    });
+                } catch (IOException e) { throw new AssertionError(e); }
+                webhookDeliveries.add(payloadJson);
+            }
+        );
+        var ledger = new OutcomeLedger(dir, cipher, store, archive, service, mapper);
+        var pull = new Pull("owner/repo", 9, "b".repeat(40));
+        var record = new Archive.Record(UUID.randomUUID().toString(), pull.repository(), 9, pull.head(), "SUCCESS",
+            "2026-12-16T08:00:00Z", 500, 1, 1, "", List.of(), List.of(), Map.of(), List.of(), "GITHUB", null, "feat/x", "main");
+        var payload = new WebhookNotificationPayload(
+            "pr_review.completed", record.id(), "GITHUB", pull.repository(), 9, pull.url(),
+            "feat/x", "main", pull.head(), "SUCCESS", "评审完成", record.startedAt(), 500,
+            Map.of("P0", 0, "P1", 1, "P2", 0, "total", 1),
+            List.of(new WebhookNotificationPayload.ResultItem("LINE", "P1", "R1", "src/App.java", 12, null, "空指针风险", "增加判空", null)),
+            List.of(), "", "摘要正文");
+
+        ledger.commit(pull, null, record, emailSettings, "评审完成", "摘要正文", webhookSettings, payload);
+
+        // 即使邮件发送失败，Webhook 仍然独立送达
+        assertThat(webhookDeliveries).hasSize(1);
+        JsonNode delivered = mapper.readTree(webhookDeliveries.get(0));
+        assertThat(delivered.path("results")).hasSize(1);
+        assertThat(delivered.path("findings").isMissingNode()).isTrue();
+        assertThat(delivered.path("sourceBranch").asText()).isEqualTo("feat/x");
+        assertThat(delivered.path("targetBranch").asText()).isEqualTo("main");
+        assertThat(delivered.path("headSha").asText()).isEqualTo(pull.head());
+
+        // outbox 落盘文件不得明文包含密钥或评审意见
+        assertThat(outboxOnDisk).isNotEmpty().allSatisfy(raw ->
+            assertThat(raw).doesNotContain(whsec).doesNotContain("空指针风险"));
+        assertThat(archive.record(record.id())).get().satisfies(saved -> {
+            assertThat(saved.status()).isEqualTo("SUCCESS");
+            assertThat(saved.failure()).contains("通知未送达：邮件通知发送失败");
+        });
+    }
+
+    @Test void reviewServiceEmitsWebhookPayloadWithResultsFieldAndRespectsIncludeEvidence() throws Exception {
+        var store = new JsonStore(mapper);
+        var settings = new SettingsService(dir, masterKey, store, "fixture-token", "fixture-secret");
+        settings.saveModel(new ModelInput("https://model.example.invalid/v1", "gpt-test", "sk-test-1234"));
+        settings.saveRepositories(new RepositoriesInput(List.of("owner/repo")));
+        String whsec = "whsec_" + Base64.getEncoder().encodeToString("review-webhook-key".getBytes(StandardCharsets.UTF_8));
+        settings.saveWebhookNotification(new WebhookNotificationInput(
+            true, "https://api.grok.com/v1/automations/webhook/ep", "STANDARD_WEBHOOKS", whsec, false, false));
+
+        var policy = new Policy(new MockEnvironment().withProperty("APP_DATA_DIR", dir.toString())
+            .withProperty("GITHUB_TOKEN", "fixture-token").withProperty("GITHUB_WEBHOOK_SECRET", "fixture-secret"));
+        var rules = new RuleWorkspace(dir);
+        var archive = new Archive(policy, mapper);
+        List<String> payloads = new CopyOnWriteArrayList<>();
+        var notifications = new NotificationService((n, s, t) -> {}, (hook, body) -> payloads.add(body));
+
+        var pull = new Pull("owner/repo", 12, "c".repeat(40));
+        var platform = mock(PlatformClient.class);
+        when(platform.info(pull)).thenReturn(new PlatformClient.Info(pull, "d".repeat(40), "Grok PR", "desc", "feature/grok", "main", true, false, false));
+        when(platform.targetCommit(any())).thenReturn("d".repeat(40));
+        when(platform.comments(pull)).thenReturn(Map.of());
+        when(platform.linePublishBatchSize(pull)).thenReturn(1);
+        doAnswer(inv -> {
+            List<PlatformClient.LineComment> batch = inv.getArgument(1);
+            PlatformClient.PublishedCallback cb = inv.getArgument(2);
+            for (var c : batch) cb.accept(c, 100L);
+            return null;
+        }).when(platform).publishLines(eq(pull), anyList(), any());
+        when(platform.summary(eq(pull), any(), anyString())).thenReturn(200L);
+
+        Path workDir = Files.createTempDirectory(dir, "repo");
+        Files.writeString(workDir.resolve("App.java"), "class App {\n  void run() { String secret = load(); }\n}\n");
+        String patch = "@@ -1,2 +1,3 @@\n class App {\n+  void run() { String secret = load(); }\n }\n";
+        ChangedFile changed = new ChangedFile("App.java", "modified", patch, 1, 0);
+
+        ReviewService.SourceFactory sources = (p, base) -> new ReviewSource() {
+            @Override public Path root() { return workDir; }
+            @Override public String mergeBase(String target, String head) { return "d".repeat(40); }
+            @Override public boolean ancestor(String older, String newer) { return false; }
+            @Override public List<ChangedFile> diff(String from, String to, int limit) { return List.of(changed); }
+            @Override public void export(String commit) {}
+            @Override public Map<String, String> skipped() { return Map.of(); }
+            @Override public void close() {}
+        };
+        ReviewService.Engine engine = (model, tools, session, previous, timeout, calls) -> new Findings(
+            List.of(new LineFinding("App.java", 2, "P1", "R1", "void run() { String secret = load(); }", "把 void run() { String secret = load(); } 改为安全读取")),
+            List.of(new PrFinding("P2", "R5", List.of("App.java"), "缺少测试", "补充单元测试"))
+        );
+
+        var reviewService = new ReviewService(policy, platform, settings, notifications, archive, rules, sources,
+            (snapshot, model, tools, session, previous, timeout, calls) -> engine.review(model, tools, session, previous, timeout, calls));
+        reviewService.review(pull, () -> true);
+
+        assertThat(payloads).hasSize(1);
+        JsonNode withoutEvidence = mapper.readTree(payloads.get(0));
+        assertThat(withoutEvidence.path("status").asText()).as("payload=%s", payloads.get(0)).isEqualTo("SUCCESS");
+        assertThat(withoutEvidence.path("event").asText()).isEqualTo("pr_review.completed");
+        assertThat(withoutEvidence.path("sourceBranch").asText()).isEqualTo("feature/grok");
+        assertThat(withoutEvidence.path("targetBranch").asText()).isEqualTo("main");
+        assertThat(withoutEvidence.path("headSha").asText()).isEqualTo(pull.head());
+        assertThat(withoutEvidence.path("counts").path("P1").asInt()).isEqualTo(1);
+        assertThat(withoutEvidence.path("counts").path("P2").asInt()).isEqualTo(1);
+        assertThat(withoutEvidence.path("results")).hasSize(2);
+        assertThat(withoutEvidence.path("findings").isMissingNode()).isTrue();
+        assertThat(withoutEvidence.path("results").get(0).has("evidence")).isFalse();
+        assertThat(withoutEvidence.path("results").get(0).path("suggestion").asText()).doesNotContain("String secret = load()");
+
+        // 打开 includeEvidence 后再评审一次新提交，应包含代码证据行
+        settings.saveWebhookNotification(new WebhookNotificationInput(
+            true, "https://api.grok.com/v1/automations/webhook/ep", "STANDARD_WEBHOOKS", "", false, true));
+        var pull2 = new Pull("owner/repo", 13, "e".repeat(40));
+        when(platform.info(pull2)).thenReturn(new PlatformClient.Info(pull2, "d".repeat(40), "Grok PR 2", "desc", "feature/grok-2", "main", true, false, false));
+        when(platform.comments(pull2)).thenReturn(Map.of());
+        when(platform.linePublishBatchSize(pull2)).thenReturn(1);
+        doAnswer(inv -> {
+            List<PlatformClient.LineComment> batch = inv.getArgument(1);
+            PlatformClient.PublishedCallback cb = inv.getArgument(2);
+            for (var c : batch) cb.accept(c, 101L);
+            return null;
+        }).when(platform).publishLines(eq(pull2), anyList(), any());
+        when(platform.summary(eq(pull2), any(), anyString())).thenReturn(201L);
+
+        reviewService.review(pull2, () -> true);
+        assertThat(payloads).hasSize(2);
+        JsonNode withEvidence = mapper.readTree(payloads.get(1));
+        assertThat(withEvidence.path("results").get(0).path("evidence").asText()).contains("String secret = load()");
+    }
+}

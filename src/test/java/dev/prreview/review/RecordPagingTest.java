@@ -44,4 +44,17 @@ class RecordPagingTest {
         assertThatThrownBy(()->controller.list(1,0)).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(()->controller.list(1,51)).isInstanceOf(ResponseStatusException.class);
     }
+    @Test void listAndDetailExposeSourceAndTargetBranchesWhenPresent()throws Exception {
+        String id=UUID.randomUUID().toString();
+        archive.record(new Archive.Record(id,"owner/repo",99,"b".repeat(40),"SUCCESS",
+            Instant.parse("2026-12-01T00:00:00Z").toString(),1200,2,0,"",List.of(),List.of(),
+            Map.of(),List.of(),"GITHUB",null,"feature/login","main"));
+        var first=items(controller.list(1,10)).get(0);
+        assertThat(first).containsEntry("sourceBranch","feature/login").containsEntry("targetBranch","main");
+        assertThat(items(controller.list(1,10)).get(1)).doesNotContainKeys("sourceBranch","targetBranch");
+        var detail=controller.detail(id).getBody();
+        assertThat(detail).isNotNull();
+        assertThat(detail.sourceBranch()).isEqualTo("feature/login");
+        assertThat(detail.targetBranch()).isEqualTo("main");
+    }
 }

@@ -10,8 +10,8 @@
 
 | 变量 | 内容 |
 | --- | --- |
-| `GITHUB_TOKEN`、`GITHUB_WEBHOOK_SECRET` | **可不设置**。令牌和 Webhook Secret 现在在管理页「GitHub 接入」填写；这两个变量只作为旧部署的回退，页面保存后以页面为准。 |
-| `GITLAB_URL`、`GITLAB_TOKEN`、`GITLAB_WEBHOOK_SECRET` | **可不设置**。GitLab 地址（默认 `https://gitlab.com`）、令牌和 Webhook Secret 可在管理页「GitLab 接入」填写；这三个变量作为回退，页面保存后以页面为准。 |
+| `GITHUB_TOKEN`、`GITHUB_WEBHOOK_SECRET` | **可不设置**。在「仓库接入 → GitHub」连接令牌。首次连接自动生成 Webhook Secret，已有配置优先，环境变量用作回退。 |
+| `GITLAB_URL`、`GITLAB_TOKEN`、`GITLAB_WEBHOOK_SECRET` | **可不设置**。在「仓库接入 → GitLab」填写实例地址（默认 `https://gitlab.com`）和令牌。令牌和 Secret 的环境变量仅用于相同实例的回退配置。 |
 | `APP_MASTER_KEY` | 32 个随机字节的标准 Base64 编码，用于 AES-GCM。安全生成一次：`openssl rand -base64 32`；将结果保存到密钥管理器并在启动时注入。 |
 | `APP_ADMIN_USERNAME` | 管理员用户名，仅一个账号 |
 | `APP_ADMIN_PASSWORD` | 管理员登录密码（明文）。服务启动时在内存中做 BCrypt 处理，不落盘。更换密码后重新创建容器。 |
@@ -58,15 +58,15 @@ nginx -s reload
 
 1. 用 HTTPS 打开首页并登录。填模型 base URL、API Key 与模型 ID。测试连通后保存。模型地址只接受无 userinfo、查询串和片段的 HTTPS URL；不要附加 `/chat/completions`。
 2. 在管理页填写 SMTP 服务器、端口、发件邮箱、账号、密码或授权码、连接安全方式和收件人，再发送测试通知。未保存前为"未配置"，评审照常进行但不发任何消息。通知会逐条附带修改建议，建议中可能含少量代码，会发送到邮件服务；证据代码行不发送。
-3. 创建并配置令牌：
-   - **GitHub**：GitHub 头像 → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**，授予白名单仓库 **Contents: Read-only** 与 **Pull requests: Read and write**，填入管理页「GitHub 接入」卡片并保存。
-   - **GitLab**：个人或项目访问令牌授予 `api` 与 `read_repository` 权限，在管理页「GitLab 接入」卡片填写 GitLab 根地址（默认 `https://gitlab.com`）、令牌与 Webhook Secret 并保存。 更换实例时须同时填写新实例的令牌和 Webhook Secret。同一实例内留空保留已保存的值。切换后旧实例的排队任务会取消；旧测试版本中没有实例标识的 GitLab 任务需要重新投递。
-4. 在管理页"评审仓库"卡片中填写要评审的仓库（每行一个：GitHub 填 `owner/repo`，GitLab 填 `gitlab:group/project` 或多级子组 `gitlab:group/sub/project`）并保存，立即生效；未添加任何仓库时不评审任何 PR/MR。移除仓库后，它排队中和进行中的评审会取消。
-5. 在每个白名单仓库添加 webhook：
-   - **GitHub**：仓库 **Settings → Webhooks → Add webhook**，Payload URL 填 `https://你的域名/webhook/github`，Content type 选 `application/json`，Secret 填「GitHub 接入」中保存的 Webhook Secret，只勾 **Pull requests**。
-   - **GitLab**：项目 **Settings → Webhooks**，URL 填 `https://你的域名/webhook/gitlab`，Secret token 填「GitLab 接入」中保存的 Webhook Secret，只勾 **Merge request events**，启用 SSL verification。
-6. GitHub 的 ping 经过验签后忽略；更改 PR/MR 的目标分支（GitHub `edited` 变更 `base`、GitLab `update` 变更 `target_branch`）会触发一次全量重评；只改标题、标签、评审人等不会触发。
-7. 评论以令牌所属账号的名义发出（服务首次使用时用 `GET /user` 取得登录名来识别自己的评论）。令牌过期、被撤销或无权访问某仓库时，该次评审会失败并在评审记录和邮件通知中写明原因。
+3. 在「仓库接入」选择平台，填入令牌并点击「连接」。验证账号和仓库列表成功后，后台加密保存令牌，首次接入自动生成并加密保存 Webhook Secret。已有 Secret 会继续用于该平台，避免现有 Webhook 失效。
+   - **GitHub** 创建 Fine-grained token，授予目标仓库 **Contents: Read-only** 和 **Pull requests: Read and write**。自动管理 Webhook 还需 **Webhooks: Read and write** 及对应仓库的管理权限。
+   - **GitLab** 使用具备 `api` 和 `read_repository` 权限的个人或项目令牌。自建实例填写 HTTPS 根地址，自动配置通常需要项目 Maintainer 或更高权限。切换实例要使用新令牌，后台会生成新 Secret，清除原实例的 GitLab 白名单。请重新勾选新实例的项目，并在原实例清理旧 Webhook。
+4. 搜索仓库并打开开关。列表按页加载，已启用的仓库会优先显示。两个平台共用 100 个仓库的上限。开启时加入白名单并按回调地址创建或更新 Webhook。关闭时移出白名单，并尝试移除同地址的 Webhook。清理失败时请根据页面提示到仓库手动删除。
+   - 平台可能只允许探测读取权限，写入能力以仓库开关的执行结果为准。权限不足时保留白名单，并展开手动配置。也可在已开启的仓库旁点击「手动配置」，分别复制地址和 Secret。使用正式 HTTPS 入口访问管理台，复制的地址包含部署路径（如 `/pr/`）。
+   - **GitHub** 进入仓库 **Settings → Webhooks → Add webhook**，填写 Payload URL 和 Secret，Content type 选 `application/json`，只勾选 **Pull requests**。
+   - **GitLab** 进入项目 **Settings → Webhooks**，填写 URL 和 Secret token，只勾选 **Merge request events**，启用 SSL verification。
+5. GitHub 的 ping 经过验签后忽略；更改 PR/MR 的目标分支（GitHub `edited` 变更 `base`、GitLab `update` 变更 `target_branch`）会触发一次全量重评；只改标题、标签、评审人等不会触发。
+6. 评论以令牌所属账号的名义发出（服务首次使用时用 `GET /user` 取得登录名来识别自己的评论）。令牌过期、被撤销或无权访问某仓库时，该次评审会失败并在评审记录和邮件通知中写明原因。
 
 ## 5. 可调参数
 

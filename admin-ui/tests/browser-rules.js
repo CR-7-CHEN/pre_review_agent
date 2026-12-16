@@ -46,7 +46,7 @@ async (page) => {
       });
     if (path === 'admin/github') return json({tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
     if (path === 'admin/gitlab') return json({url:'https://gitlab.com',tokenConfigured:false,tokenSuffix:'',secretConfigured:false});
-    if (path === 'admin/repositories') return json({ repositories: [] });
+    if (path.endsWith('/repositories')) return json({items: [], truncated: false});
     if (path === 'admin/reviews')
       return json({ items: [], total: 0, page: 1, size: 10 });
     if (path === 'admin/rules' && req.method() === 'GET') {
@@ -175,6 +175,7 @@ async (page) => {
     ),
     '375px 页面溢出',
   );
+  await dialog.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
   const box = await dialog.boundingBox();
   check(box && box.x >= 0 && box.x + box.width <= 375, '375px 弹窗溢出');
   await page.screenshot({

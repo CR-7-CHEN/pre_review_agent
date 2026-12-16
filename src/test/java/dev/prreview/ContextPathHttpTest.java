@@ -93,6 +93,20 @@ class ContextPathHttpTest {
         assertThat(send(request("/api/admin/model",true).header("Cookie",cookie).header("Content-Type","application/json")
             .PUT(HttpRequest.BodyPublishers.ofString("{}"))).statusCode()).isEqualTo(403);
         csrf=send(request("/api/auth/csrf",true).header("Cookie",cookie));token=mapper.readTree(csrf.body());
+        String secretPath="/api/admin/github/webhook-secret";
+        var repo=HttpRequest.BodyPublishers.ofString("{\"repository\":\"example/app\",\"enabled\":true,\"manageWebhook\":false}");
+        assertThat(send(request(secretPath,true).header("Cookie",cookie).header("Content-Type","application/json")
+            .POST(repo)).statusCode()).isEqualTo(403);
+        String csrfName=token.path("headerName").asText(),csrfValue=token.path("token").asText();
+        var enabled=send(request("/api/admin/github/repositories/connect",true).header("Cookie",cookie)
+            .header("Content-Type","application/json").header(csrfName,csrfValue).POST(repo));
+        assertThat(enabled.statusCode()).isEqualTo(200);
+        assertThat(enabled.body()).doesNotContain(webhookSecret);
+        var copied=send(request(secretPath,true).header("Cookie",cookie).header("Content-Type","application/json")
+            .header(csrfName,csrfValue).POST(repo));
+        assertThat(copied.statusCode()).isEqualTo(200);
+        assertThat(copied.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(mapper.readTree(copied.body()).path("secret").asText()).isEqualTo(webhookSecret);
         var ruleBody=HttpRequest.BodyPublishers.ofString("{\"content\":\"fixture rule\"}");
         String rulesPath="/api/admin/rules";
         assertThat(send(request(rulesPath,true).header("Cookie",cookie)).statusCode()).isEqualTo(200);

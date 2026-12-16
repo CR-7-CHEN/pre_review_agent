@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Input, Modal, Spin } from 'antd';
-import { Note } from './common.jsx';
+import { Note, Panel, StatusPill } from './common.jsx';
 import {
   clearCleanConflicts,
   clearConflict,
@@ -16,8 +16,14 @@ import {
   saveRule,
 } from './rules.js';
 
-export default function Rules({ api, onDirtyChange }) {
-  const [open, setOpen] = useState(false);
+function ruleTitle(id, content) {
+  return content
+    .match(/^#{1,6}[ \t]+(.+)$/m)?.[1]
+    .trim()
+    .replace(new RegExp('^' + id + '(?:\\s*[·:：-]\\s*|\\s+|$)', 'i'), '');
+}
+
+export default function Rules({ api, active = true, onDirtyChange }) {
   const [rules, setRules] = useState(null);
   const [selected, setSelected] = useState('');
   const [newContent, setNewContent] = useState('');
@@ -26,10 +32,12 @@ export default function Rules({ api, onDirtyChange }) {
   const [note, setNote] = useState(null);
   const [conflicts, setConflicts] = useState({});
   const [modal, modalContext] = Modal.useModal();
+
   const dirty = hasDrafts(rules || {}) || !!newContent;
   const entry = rules?.[selected];
   const content = creating ? newContent : entry?.draft || '';
-  const conflict = !creating && (entry?.remoteChanged || isConflicted(conflicts, selected));
+  const conflict =
+    !creating && (entry?.remoteChanged || isConflicted(conflicts, selected));
   const maxLength = 16000;
   const maxRules = 20;
   const ruleEntries = Object.entries(rules || {});
@@ -39,6 +47,7 @@ export default function Rules({ api, onDirtyChange }) {
   useEffect(() => {
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
+
   useEffect(() => {
     if (!dirty) return;
     const warn = (event) => {
@@ -49,13 +58,22 @@ export default function Rules({ api, onDirtyChange }) {
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
+  useEffect(() => {
+    if (active && rules === null && !busy) {
+      void load();
+    }
+  }, [active]);
+
   async function load() {
     setBusy('load');
     setNote(null);
     try {
       const result = await api.get('/api/admin/rules');
-      setRules(loadRules(result));
+      const loaded = loadRules(result);
+      setRules(loaded);
       setConflicts({});
+      const firstId = Object.keys(loaded)[0] || '';
+      if (!creating && firstId) setSelected((prev) => prev || firstId);
     } catch (e) {
       setNote({ kind: 'error', text: e.message });
     } finally {
@@ -71,23 +89,15 @@ export default function Rules({ api, onDirtyChange }) {
       const nextRules = rules ? mergeRules(rules, result) : loadRules(result);
       setRules(nextRules);
       setConflicts((current) => clearCleanConflicts(current, nextRules));
+      if (!creating && !nextRules[selected]) {
+        setSelected(Object.keys(nextRules)[0] || '');
+      }
       setNote({ kind: 'success', text: '已同步规则列表。' });
     } catch (e) {
       setNote({ kind: 'error', text: e.message });
     } finally {
       setBusy('');
     }
-  }
-
-  function toggle() {
-    setOpen(!open);
-    if (!open && rules === null && !busy) void load();
-  }
-
-  function closeEdit() {
-    if (busy) return;
-    setSelected('');
-    setNote(null);
   }
 
   function failure(error, targetId = selected, isCreating = creating) {
@@ -121,10 +131,13 @@ export default function Rules({ api, onDirtyChange }) {
             rulePayload(rules, selected),
           );
       setRules((current) => saveRule(current, result));
-      if (creating) setNewContent('');
-      else setConflicts((current) => clearConflict(current, selected));
-      setSelected('');
-      setCreating(false);
+      if (creating) {
+        setNewContent('');
+        setCreating(false);
+        setSelected(result.id);
+      } else {
+        setConflicts((current) => clearConflict(current, selected));
+      }
       setNote({ kind: 'success', text: '规则已保存，下一次评审生效。' });
     } catch (e) {
       failure(e);
@@ -153,7 +166,7 @@ export default function Rules({ api, onDirtyChange }) {
       else {
         const remaining = removeRule(rules, selected);
         setRules(remaining);
-        setSelected('');
+        setSelected(Object.keys(remaining)[0] || '');
       }
       setConflicts((current) => clearConflict(current, selected));
       setNote({
@@ -187,9 +200,10 @@ export default function Rules({ api, onDirtyChange }) {
       await api.delete('/api/admin/rules/' + id, {
         previousContent: rule.rawOriginal ?? rule.original,
       });
-      setRules((current) => removeRule(current, id));
+      const remaining = removeRule(rules, id);
+      setRules(remaining);
       setConflicts((current) => clearConflict(current, id));
-      if (id === selected) setSelected('');
+      if (id === selected) setSelected(Object.keys(remaining)[0] || '');
       setNote({ kind: 'success', text: '规则已删除，下一次评审生效。' });
     } catch (e) {
       if (e.status === 409 || e.status === 404) {
@@ -204,221 +218,249 @@ export default function Rules({ api, onDirtyChange }) {
     }
   }
 
-  const editor = (creating || entry) && (
-    <form key={creating ? 'new' : selected} onSubmit={save}>
-      <div className="field">
-        <label htmlFor="rule-markdown">
-          {creating ? '新规则' : selected} · Markdown 内容
-        </label>
-        <Input.TextArea
-          id="rule-markdown"
-          aria-describedby="rule-markdown-hint"
-          value={content}
-          rows={16}
-          maxLength={maxLength}
-          disabled={!!busy}
-          autoFocus
-          spellCheck={false}
-          onChange={(e) => {
-            creating
-              ? setNewContent(e.target.value)
-              : setRules((current) =>
-                  editRule(current, selected, e.target.value),
-                );
-            if (!conflict) setNote(null);
-          }}
-        />
-        <small id="rule-markdown-hint">
-          {selected === 'R2' && !creating && 'R2 专用于凭据泄露。启用时系统也会按文件名报告疑似密钥文件。'}
-          可写标题、问题判定、排除条件和示例。
-          {creating ? '切换规则会保留草稿。' : '关闭弹窗会保留草稿。'}
-          {content.length} / {maxLength} 字符。
-        </small>
-      </div>
-      <div className="actions">
-        <Button
-          type="primary"
-          htmlType="submit"
-          loading={busy === 'save'}
-          disabled={
-            !!busy ||
-            !content.trim() ||
-            content.length > maxLength ||
-            (creating && atLimit) ||
-            (!creating && entry.draft === entry.original) ||
-            conflict
-          }
-        >
-          保存规则
-        </Button>
-        {!creating && conflict && (
+  return (
+    <Panel
+      title="评审规则"
+      subtitle="用 Markdown 维护全局判定标准与示例（保存后下次评审生效）；各仓库还可在目标分支 .pr-review/rules/*.md 添加专属规则。"
+      badge={
+        dirty ? (
+          <StatusPill tone="warning">有未保存草稿</StatusPill>
+        ) : (
+          rules !== null && (
+            <StatusPill tone="muted">
+              {ruleCount} / {maxRules} 条
+            </StatusPill>
+          )
+        )
+      }
+      extra={
+        <>
           <Button
-            disabled={!!busy}
-            loading={busy === 'reload'}
-            onClick={reloadSelected}
-          >
-            重新读取
-          </Button>
-        )}
-        {creating ? (
-          <Button
-            disabled={!!busy}
+            type="primary"
+            disabled={!!busy || atLimit || rules === null}
             onClick={() => {
-              if (!newContent) setCreating(false);
-              else
-                modal.confirm({
-                  title: '丢弃新规则草稿？',
-                  content: '草稿尚未保存。',
-                  okText: '丢弃草稿',
-                  cancelText: '继续编辑',
-                  onOk: () => {
-                    setNewContent('');
-                    setCreating(false);
-                    setNote(null);
-                  },
-                });
+              setCreating(true);
+              setSelected('');
+              setNote(null);
             }}
           >
-            取消新增
+            新增规则
           </Button>
-        ) : (
-          <Button disabled={!!busy} onClick={closeEdit}>
-            关闭编辑
+          <Button
+            disabled={!!busy}
+            loading={busy === 'refresh'}
+            onClick={refreshList}
+          >
+            刷新列表
           </Button>
-        )}
-      </div>
-    </form>
-  );
-
-  return (
-    <section className="panel rules-panel" aria-label="评审规范">
+        </>
+      }
+      className="rules-panel"
+    >
       {modalContext}
-      <div className="panelhead">
-        <div>
-          <h2>评审规范</h2>
-          {dirty && <span className="rules-unsaved">有未保存草稿</span>}
+      {busy === 'load' && (
+        <div className="load">
+          <Spin size="small" />
+          正在读取规则…
         </div>
-        <Button
-          aria-expanded={open}
-          aria-controls="rules-editor"
-          onClick={toggle}
-        >
-          {open ? '收起规则' : '管理规则'}
-        </Button>
-      </div>
-      <p className="sub">
-        用 Markdown 维护判定标准和示例，保存后从下一次评审开始使用。
-      </p>
-      <div id="rules-editor" hidden={!open}>
-        {busy === 'load' && (
-          <div className="load">
-            <Spin size="small" />
-            正在读取规则…
-          </div>
-        )}
-        {rules === null && !busy && (
+      )}
+      {rules === null && !busy && (
+        <div className="rules-load-error">
+          <Note value={note} />
           <Button onClick={load}>重试读取规则</Button>
-        )}
-        {rules !== null && (
-          <>
-            <div className="rules-toolbar">
-              <Button
-                disabled={!!busy || atLimit}
-                onClick={() => {
-                  setCreating(true);
-                  setSelected('');
-                  setNote(null);
-                }}
-              >
-                新增规则
-              </Button>
-              <Button
-                disabled={!!busy}
-                loading={busy === 'refresh'}
-                onClick={refreshList}
-              >
-                刷新列表
-              </Button>
-              <small role="status">已保存 {ruleCount} / {maxRules} 条</small>
-              {atLimit && <small>删除一条后可新增。</small>}
-            </div>
+        </div>
+      )}
+      {rules !== null && (
+        <div className="rules-workbench">
+          <aside className="rules-sidebar" aria-label="已保存规则">
             {ruleEntries.length > 0 ? (
-              <ul className="rules-list" aria-label="已保存规则" tabIndex={0}>
+              <ul className="rules-list" tabIndex={0}>
                 {ruleEntries.map(([id, rule]) => {
-                  const title = rule.original.match(/^#{1,6}[ \t]+(.+)$/m)?.[1]
-                    .trim()
-                    .replace(new RegExp('^' + id + '(?:\\s*[·:：-]\\s*|\\s+|$)', 'i'), '');
+                  const title = ruleTitle(id, rule.original);
+                  const isSelected = !creating && selected === id;
+                  const isDirty = rule.draft !== rule.original;
                   return (
-                    <li key={id}>
-                      <div className="rule-name">
-                        <span>{title ? id + ' · ' + title : id}</span>
+                    <li
+                      key={id}
+                      className={isSelected ? 'rule-item active' : 'rule-item'}
+                    >
+                      <button
+                        type="button"
+                        className="rule-select-btn"
+                        aria-current={isSelected ? 'true' : undefined}
+                        onClick={() => {
+                          setSelected(id);
+                          setCreating(false);
+                          setNote(
+                            rule.remoteChanged ||
+                              isConflicted(conflicts, id, false)
+                              ? {
+                                  kind: 'error',
+                                  text: '规则已被其他操作修改或删除。草稿已保留，请重新读取后再编辑。',
+                                }
+                              : null,
+                          );
+                        }}
+                      >
+                        <div className="rule-item-top">
+                          <span className="rule-id-chip mono">{id}</span>
+                          <span className="rule-item-title">
+                            {title || '未命名规则'}
+                          </span>
+                          {isDirty && (
+                            <span className="rules-unsaved">未保存</span>
+                          )}
+                          {rule.remoteChanged && (
+                            <span className="rules-unsaved">
+                              {rule.remoteDeleted ? '远端已删' : '远端已改'}
+                            </span>
+                          )}
+                        </div>
                         {typeof rule.triggered === 'number' && (
-                          <small className="rule-stats">
+                          <div className="rule-stats">
                             触发 {rule.triggered} · 丢弃 {rule.discarded || 0}
-                          </small>
+                          </div>
                         )}
-                        {rule.draft !== rule.original && (
-                          <span className="rules-unsaved">未保存</span>
-                        )}
-                        {rule.remoteChanged && (
-                          <span className="rules-unsaved">{rule.remoteDeleted ? '远端已删除' : '远端已修改'}</span>
-                        )}
-                      </div>
-                      <div className="rule-actions">
-                        <Button
-                          aria-label={'编辑 ' + id}
-                          disabled={!!busy}
-                          onClick={() => {
-                            setSelected(id);
-                            setCreating(false);
-                            setNote(
-                              rule.remoteChanged || isConflicted(conflicts, id, false)
-                                ? {
-                                    kind: 'error',
-                                    text: '规则已被其他操作修改或删除。草稿已保留，请重新读取后再编辑。',
-                                  }
-                                : null,
-                            );
-                          }}
-                        >
-                          编辑
-                        </Button>
-                        <Button
-                          danger
-                          aria-label={'删除 ' + id}
-                          disabled={!!busy || rule.remoteChanged}
-                          onClick={() => deleteRule(id, rule)}
-                        >
-                          删除
-                        </Button>
-                      </div>
+                      </button>
                     </li>
                   );
                 })}
               </ul>
-            ) : !creating && (
+            ) : (
               <p className="rules-empty">
-                暂无评审规范。删除全部全局规则且仓库未配置专属规则时，新触发的 PR/MR 会标记为「未配置评审规则」并在评论与通知中说明；新增规则后恢复正常评审。
+                暂无全局规则。点击右上角「新增规则」创建，或在仓库目标分支配置专属规则。
               </p>
             )}
-            {creating && editor}
-          </>
-        )}
-        {!entry && <Note value={note} />}
-      </div>
-      <Modal
-        className="rule-edit-modal"
-        title={'编辑规则 ' + selected}
-        open={!!entry}
-        width={720}
-        footer={null}
-        onCancel={closeEdit}
-        destroyOnHidden
-        centered
-      >
-        {entry && editor}
-        {entry && <Note value={note} />}
-      </Modal>
-    </section>
+            {atLimit && (
+              <small className="rules-limit-hint">
+                已达 {maxRules} 条上限，删除一条后可新增。
+              </small>
+            )}
+          </aside>
+
+          <div className="rules-editor-pane">
+            {creating || entry ? (
+              <form key={creating ? 'new' : selected} onSubmit={save}>
+                <div className="rules-editor-head">
+                  <div>
+                    <h3>
+                      {creating
+                        ? '新建全局规则'
+                        : selected +
+                          (ruleTitle(selected, entry.original)
+                            ? ' · ' + ruleTitle(selected, entry.original)
+                            : '')}
+                    </h3>
+                    <small>
+                      {selected === 'R2' &&
+                        !creating &&
+                        'R2 专用于凭据泄露，启用时也会按文件名报告疑似密钥文件。'}
+                      切换其他规则会自动保留当前草稿。
+                    </small>
+                  </div>
+                  {!creating && entry && (
+                    <Button
+                      danger
+                      size="small"
+                      aria-label={'删除 ' + selected}
+                      disabled={!!busy || entry.remoteChanged}
+                      onClick={() => deleteRule(selected, entry)}
+                    >
+                      删除规则
+                    </Button>
+                  )}
+                </div>
+                <div className="field">
+                  <label htmlFor="rule-markdown">Markdown 内容</label>
+                  <Input.TextArea
+                    id="rule-markdown"
+                    aria-describedby="rule-markdown-hint"
+                    value={content}
+                    rows={16}
+                    maxLength={maxLength}
+                    disabled={!!busy}
+                    spellCheck={false}
+                    placeholder={
+                      creating
+                        ? '# 规则标题\n\n判为问题：...\n\n不判为问题：...\n'
+                        : undefined
+                    }
+                    onChange={(e) => {
+                      creating
+                        ? setNewContent(e.target.value)
+                        : setRules((current) =>
+                            editRule(current, selected, e.target.value),
+                          );
+                      if (!conflict) setNote(null);
+                    }}
+                  />
+                  <small id="rule-markdown-hint">
+                    可写标题、问题判定、排除条件和示例 · {content.length} /{' '}
+                    {maxLength} 字符
+                  </small>
+                </div>
+                <div className="actions">
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    loading={busy === 'save'}
+                    disabled={
+                      !!busy ||
+                      !content.trim() ||
+                      content.length > maxLength ||
+                      (creating && atLimit) ||
+                      (!creating && entry.draft === entry.original) ||
+                      conflict
+                    }
+                  >
+                    保存规则
+                  </Button>
+                  {!creating && conflict && (
+                    <Button
+                      disabled={!!busy}
+                      loading={busy === 'reload'}
+                      onClick={reloadSelected}
+                    >
+                      重新读取
+                    </Button>
+                  )}
+                  {creating && (
+                    <Button
+                      disabled={!!busy}
+                      onClick={() => {
+                        if (!newContent) {
+                          setCreating(false);
+                          setSelected(Object.keys(rules || {})[0] || '');
+                        } else
+                          modal.confirm({
+                            title: '丢弃新规则草稿？',
+                            content: '草稿尚未保存。',
+                            okText: '丢弃草稿',
+                            cancelText: '继续编辑',
+                            onOk: () => {
+                              setNewContent('');
+                              setCreating(false);
+                              setSelected(Object.keys(rules || {})[0] || '');
+                              setNote(null);
+                            },
+                          });
+                      }}
+                    >
+                      取消新增
+                    </Button>
+                  )}
+                </div>
+                <Note value={note} />
+              </form>
+            ) : (
+              <div className="rules-placeholder">
+                <p className="sub">在左侧选择一条规则进行编辑，或点击「新增规则」。</p>
+                <Note value={note} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </Panel>
   );
 }

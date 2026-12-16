@@ -204,7 +204,11 @@ class ReviewServiceTest {
         service.review(platform.pull,()->true);
         assertThat(platform.lines).extracting(LineFinding::line).containsExactly(2,3);
         assertThat(platform.oldLines).containsExactly(null,2);
-        assertThat(archive.list()).singleElement().satisfies(r->assertThat(r.platform()).isEqualTo("GITHUB"));
+        assertThat(archive.list()).singleElement().satisfies(r->{
+            assertThat(r.platform()).isEqualTo("GITHUB");
+            assertThat(r.sourceBranch()).isEqualTo("feature");
+            assertThat(r.targetBranch()).isEqualTo("main");
+        });
     }
     @Test void incrementalFailurePreservesPreviousSummaryWithoutNestingAcrossConsecutiveFailures()throws Exception {
         String commit1="a".repeat(40),commit2="b".repeat(40),commit3="c".repeat(40),commit4="d".repeat(40);

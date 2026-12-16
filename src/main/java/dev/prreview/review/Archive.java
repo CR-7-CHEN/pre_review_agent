@@ -22,13 +22,21 @@ public class Archive {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
                          int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
-                         Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents,String platform,String gitlabOrigin) {
+                         Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents,
+                         String platform,String gitlabOrigin,String sourceBranch,String targetBranch) {
         public Record {
             findings = findings == null ? List.of() : List.copyOf(findings);
             discarded = discarded == null ? List.of() : List.copyOf(discarded);
             ruleStats = ruleStats == null ? Map.of() : Map.copyOf(ruleStats);
             subagents = subagents == null ? List.of() : List.copyOf(subagents);
             platform = Platform.GITLAB.name().equals(platform) ? Platform.GITLAB.name() : Platform.GITHUB.name();
+            sourceBranch = sourceBranch == null || sourceBranch.isBlank() ? null : sourceBranch;
+            targetBranch = targetBranch == null || targetBranch.isBlank() ? null : targetBranch;
+        }
+        public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
+                      int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
+                      Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents,String platform,String gitlabOrigin) {
+            this(id,repository,number,head,status,startedAt,durationMs,modelCalls,findingCount,failure,findings,discarded,ruleStats,subagents,platform,gitlabOrigin,null,null);
         }
         public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
                       int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,

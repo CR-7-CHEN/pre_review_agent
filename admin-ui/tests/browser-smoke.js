@@ -28,17 +28,34 @@ async page => {
       if(route.request().method()==='PUT')channel={...channel,method:'EMAIL',recipient:'dev@example.invalid',smtp:{host:'smtp.example.invalid',port:587,from:'sender@example.invalid',username:'fixture',security:'STARTTLS',passwordConfigured:true,configured:true}};
       return json(channel);
     }
-    if (path === '/api/admin/github' || path === '/api/admin/gitlab') {
-      const platform = path.split('/').pop();
-      const config = platform === 'github'
-        ? {tokenConfigured:true,tokenSuffix:'wxyz',secretConfigured:true}
-        : {url:'https://gitlab.example.invalid',tokenConfigured:false,tokenSuffix:'',secretConfigured:false};
-      if (route.request().method() === 'PUT') {
-        platformSaves.push({ platform, body: route.request().postDataJSON() });
+    const platformPath = path.match(/^\/api\/admin\/(github|gitlab)(.*)$/);
+    if (platformPath) {
+      const [, platform, action] = platformPath;
+      const github = platform === 'github';
+      const config = github ? { tokenConfigured: false } : { url:'https://gitlab.example.invalid', tokenConfigured:false };
+      const fullName = github ? 'Example/Service' : 'Team/Sub/Service';
+      const canonical = (github ? '' : 'gitlab:') + fullName.toLowerCase();
+      const repositories = {
+        items:[{fullName,canonical,privateRepo:true,enabled:false}],
+        connectionId:platform,
+        webhookUrl:'https://review.example.invalid/pr/webhook/' + platform,
+      };
+      if (!action) return json(config);
+      if (action === '/repositories') return json({...repositories,items:[]});
+      if (action === '/connect') {
+        const body = route.request().postDataJSON();
+        if (body.token === 'invalid') return json({message:'令牌无效'},400);
+        platformSaves.push({platform,body});
+        return json({message:'已连接 bot，仅支持手动配置 Webhook',config:{...config,tokenConfigured:true},repositories});
       }
-      return json(config);
+      if (action === '/repositories/connect') {
+        const body = route.request().postDataJSON();
+        assert(body.repository === fullName && body.connectionId === platform, '仓库与平台不匹配');
+        return json({enabled:body.enabled,canonical,webhookStatus:body.enabled ? 'PERMISSION_DENIED' : 'REMOVED',
+          message:body.enabled ? '需要手动配置' : '已停用',repositories:body.enabled ? [canonical] : []});
+      }
+      if (action === '/webhook-secret') return json({secret:'webhook-fixture'});
     }
-    if(path==='/api/admin/repositories')return json({repositories:['example/review-sample']});
     if(path==='/api/admin/reviews')return json({items:[record],total:1,page:1,size:10});
     if(path==='/api/admin/reviews/local-sample')return json({...record,findings:[{rule:'R5',severity:'P1',files:['src/sample.js'],problem:'分支缺少回归测试。'}],discarded:['证据与行号不匹配']});
     throw new Error(path);
@@ -64,11 +81,14 @@ async page => {
   const gitlabPanel=accessPanel.getByRole('tabpanel',{name:'GitLab',exact:true});
   await githubPanel.waitFor();
   assert(await gitlabPanel.isHidden(),'首次进入应显示 GitHub 表单');
-  const generate=githubPanel.getByRole('button',{name:'随机生成'});
-  await generate.focus();
-  await page.keyboard.press('Enter');
-  const githubSecret=await githubPanel.getByLabel('Webhook Secret').inputValue();
-  assert(/^[0-9a-f]{64}$/.test(githubSecret),'无法用键盘随机生成 Secret');
+  assert(await githubPanel.getByLabel('Webhook Secret').count()===0,'接入不应要求填写 Secret');
+  const githubToken = githubPanel.getByLabel('GitHub 令牌');
+  const connect = githubPanel.getByRole('button',{name:/^连\s*接$/});
+  await githubToken.fill('invalid');
+  await connect.click({timeout:3000});
+  await githubPanel.getByText('令牌无效').waitFor();
+  assert(await githubPanel.getByRole('switch').count()===0,'无效令牌加载了仓库');
+  await githubToken.fill('github-fixture');
   await gitlabTab.click();
   const gitlabUrl=gitlabPanel.getByLabel('GitLab 地址');
   assert(await gitlabUrl.inputValue()==='', 'GitLab 地址不应预填');
@@ -76,15 +96,38 @@ async page => {
   await gitlabPanel.getByLabel('GitLab 令牌').fill('gitlab-fixture-token');
   assert(await githubPanel.isHidden(),'切换到 GitLab 后仍显示 GitHub 表单');
   await githubTab.click();
-  assert(await githubPanel.getByLabel('Webhook Secret').inputValue()===githubSecret,'切换平台丢失 GitHub 草稿');
-  await githubPanel.getByRole('button',{name:'保存设置'}).click();
-  await githubPanel.getByRole('status').waitFor();
+  assert(await githubToken.inputValue()==='github-fixture','切换平台丢失令牌草稿');
+  await connect.click();
+  await githubPanel.getByText(/已连接 bot/).waitFor();
+  const repo = githubPanel.getByRole('switch',{name:'启用 Example/Service'});
+  await repo.waitFor();
+  const search = githubPanel.getByPlaceholder(/搜索/);
+  await search.fill('other');
+  assert(await repo.count()===0,'搜索未过滤仓库');
+  await search.fill('SERVICE');
+  await repo.click();
+  await githubPanel.getByText('https://review.example.invalid/pr/webhook/github',{exact:true}).waitFor();
+  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await githubPanel.getByRole('button',{name:'复制地址',exact:true}).click();
+  await githubPanel.getByText('地址已复制',{exact:true}).waitFor();
+  assert(await page.evaluate(() => navigator.clipboard.readText())==='https://review.example.invalid/pr/webhook/github','复制地址缺少部署前缀');
+  await githubPanel.getByRole('button',{name:'复制 Secret',exact:true}).click();
+  await githubPanel.getByText('Secret 已复制',{exact:true}).waitFor();
+  assert(await page.evaluate(() => navigator.clipboard.readText())==='webhook-fixture','复制内容与保存的 Secret 不一致');
+  assert(!(await githubPanel.innerText()).includes('webhook-fixture'),'Secret 出现在页面');
+  await page.setViewportSize({width:375,height:812});
+  await checkNoOverflow('手动配置在窄屏溢出');
+  await githubPanel.screenshot({path:'output/playwright/webhook-manual.png',animations:'disabled'});
+  await page.setViewportSize({width:1440,height:1000});
+  await repo.click();
+  await githubPanel.getByText(/已停用/).waitFor();
+  assert(await githubPanel.getByRole('button',{name:'复制 Secret'}).count()===0,'关闭后仍可复制 Secret');
   await gitlabTab.click();
   assert(await gitlabPanel.getByLabel('GitLab 令牌').inputValue()==='gitlab-fixture-token','切换平台丢失 GitLab 草稿');
-  await gitlabPanel.getByRole('button',{name:'保存设置'}).click();
-  await gitlabPanel.getByRole('status').waitFor();
-  assert(platformSaves.map(({ platform }) => platform).join(',') === 'github,gitlab', '平台配置写入了错误的接口');
-  assert(platformSaves[0].body.webhookSecret === githubSecret, 'GitHub 未提交本平台的 Secret');
+  await gitlabPanel.getByRole('button',{name:/^连\s*接$/}).click();
+  await gitlabPanel.getByRole('switch',{name:'启用 Team/Sub/Service'}).waitFor();
+  assert(platformSaves.map(({ platform }) => platform).join(',') === 'github,gitlab', '连接调用了错误的接口');
+  assert(platformSaves.every(({body}) => !('webhookSecret' in body)), '连接请求不应携带 Secret');
   assert(platformSaves[1].body.token === 'gitlab-fixture-token', 'GitLab 未提交本平台的令牌');
   assert(platformSaves[1].body.url === '', '留空时不应提交占位地址');
   assert(await gitlabUrl.inputValue()==='', '保存后不应回填 GitLab 地址');

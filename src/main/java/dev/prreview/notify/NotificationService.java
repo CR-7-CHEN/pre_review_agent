@@ -13,17 +13,29 @@ import java.util.*;
 @Service
 public class NotificationService {
     @FunctionalInterface public interface Sender { void send(NotificationSettings settings,String subject,String text); }
+    @FunctionalInterface public interface WebhookSender { void send(WebhookNotificationSettings settings,String jsonPayload); }
     private final Sender email;
+    private final WebhookSender webhook;
+    private final ObjectMapper mapper;
     private final SettingsService settings;
     @Autowired
     public NotificationService(ObjectMapper mapper,SettingsService settings) {
-        this(mapper,settings,NotificationService::mailSender);
+        this(mapper,settings,NotificationService::mailSender,new WebhookNotificationSender()::send);
     }
     NotificationService(ObjectMapper mapper,SettingsService settings,java.util.function.Function<SmtpSettings,JavaMailSenderImpl> factory) {
+        this(mapper,settings,factory,new WebhookNotificationSender()::send);
+    }
+    NotificationService(ObjectMapper mapper,SettingsService settings,java.util.function.Function<SmtpSettings,JavaMailSenderImpl> factory,WebhookSender webhook) {
+        this.mapper=mapper;
         this.settings=settings;
         this.email=emailSender(factory);
+        this.webhook=webhook;
     }
-    public NotificationService(Sender email) { this.email=email;this.settings=null; }
+    public NotificationService(Sender email) { this(email,new WebhookNotificationSender()::send,new ObjectMapper()); }
+    public NotificationService(Sender email,WebhookSender webhook) { this(email,webhook,new ObjectMapper()); }
+    private NotificationService(Sender email,WebhookSender webhook,ObjectMapper mapper) {
+        this.email=email;this.webhook=webhook;this.mapper=mapper;this.settings=null;
+    }
     public void send(NotificationSettings snapshot,String subject,String safeText) {
         if(snapshot.method()==NotificationSettings.Method.NONE) return;
         if(snapshot.method()==NotificationSettings.Method.EMAIL && snapshot.smtp()==null && settings!=null) {
@@ -35,6 +47,17 @@ public class NotificationService {
         }
         var parts=chunks(safeText,64000);
         for(int i=0;i<parts.size();i++) email.send(snapshot,subject+" ("+(i+1)+"/"+parts.size()+")",parts.get(i));
+    }
+    public void sendWebhook(WebhookNotificationSettings snapshot,String jsonPayload) {
+        if(snapshot==null || !snapshot.enabled()) return;
+        webhook.send(snapshot,jsonPayload);
+    }
+    public void sendWebhookTest(WebhookNotificationSettings snapshot) {
+        if(snapshot==null) throw new NotificationException("Webhook 通知配置不完整");
+        String payload;
+        try { payload=mapper.writeValueAsString(WebhookNotificationPayload.testPayload()); }
+        catch(Exception e) { throw new NotificationException("测试 Webhook 载荷序列化失败"); }
+        webhook.send(snapshot,payload);
     }
     public static List<String> chunks(String text,int maxBytes) {
         if(maxBytes<4) throw new IllegalArgumentException("maxBytes must be >=4");

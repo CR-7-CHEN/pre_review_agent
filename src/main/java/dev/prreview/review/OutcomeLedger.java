@@ -1,5 +1,6 @@
 package dev.prreview.review;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.prreview.admin.SecretCipher;
 import dev.prreview.notify.*;
@@ -9,7 +10,13 @@ import java.io.*;
 import java.util.*;
 
 public final class OutcomeLedger {
-    public record Entry(Pull pull,Archive.Session session,Archive.Record record,String notification,String subject,String text,String encryptedText) {}
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Entry(Pull pull,Archive.Session session,Archive.Record record,String notification,String subject,String text,String encryptedText,
+                        String encryptedWebhook,String encryptedWebhookPayload) {
+        public Entry(Pull pull,Archive.Session session,Archive.Record record,String notification,String subject,String text,String encryptedText) {
+            this(pull,session,record,notification,subject,text,encryptedText,null,null);
+        }
+    }
     private final Path folder;
     private final SecretCipher cipher;
     private final JsonStore store;
@@ -20,8 +27,17 @@ public final class OutcomeLedger {
         folder=data.resolve("outbox");this.cipher=cipher;this.store=store;this.archive=archive;this.notifications=notifications;this.mapper=mapper;
     }
     public void commit(Pull pull,Archive.Session session,Archive.Record record,NotificationSettings notification,String subject,String text)throws IOException {
+        commit(pull,session,record,notification,subject,text,null,null);
+    }
+    public void commit(Pull pull,Archive.Session session,Archive.Record record,NotificationSettings notification,String subject,String text,
+                       WebhookNotificationSettings webhook,WebhookNotificationPayload webhookPayload)throws IOException {
+        String encWebhook=null,encWebhookPayload=null;
+        if(webhook!=null && webhook.enabled() && webhookPayload!=null) {
+            encWebhook=cipher.encrypt(mapper.writeValueAsString(webhook),"webhook-notification:"+record.id());
+            encWebhookPayload=cipher.encrypt(mapper.writeValueAsString(webhookPayload),"webhook-payload:"+record.id());
+        }
         var entry=new Entry(pull,session,record,cipher.encrypt(mapper.writeValueAsString(notification),"notification:"+record.id()),subject,null,
-            cipher.encrypt(text,"notification-text:"+record.id()));
+            cipher.encrypt(text,"notification-text:"+record.id()),encWebhook,encWebhookPayload);
         store.write(folder.resolve(record.id()+".json"),entry);
         deliver(entry);
     }
@@ -47,14 +63,23 @@ public final class OutcomeLedger {
         }
         archive.record(record);
         if(!record.status().equals("CANCELLED")) {
+            List<String> errors=new ArrayList<>();
             var notification=mapper.readValue(cipher.decrypt(entry.notification(),"notification:"+record.id()),NotificationSettings.class);
             String text=entry.encryptedText()==null?entry.text():cipher.decrypt(entry.encryptedText(),"notification-text:"+record.id());
             try{notifications.send(notification,entry.subject(),text);}
-            catch(NotificationException e) {
+            catch(NotificationException e){errors.add(e.getMessage());}
+            if(entry.encryptedWebhook()!=null && entry.encryptedWebhookPayload()!=null) {
+                var webhook=mapper.readValue(cipher.decrypt(entry.encryptedWebhook(),"webhook-notification:"+record.id()),WebhookNotificationSettings.class);
+                String payload=cipher.decrypt(entry.encryptedWebhookPayload(),"webhook-payload:"+record.id());
+                try{notifications.sendWebhook(webhook,payload);}
+                catch(NotificationException e){errors.add(e.getMessage());}
+            }
+            if(!errors.isEmpty()) {
                 archive.record(new Archive.Record(record.id(),record.repository(),record.number(),record.head(),record.status(),
                     record.startedAt(),record.durationMs(),record.modelCalls(),record.findingCount(),
-                    (record.failure().isEmpty()?"":record.failure()+"；")+"通知未送达："+e.getMessage(),
-                    record.findings(),record.discarded(),record.ruleStats(),record.subagents(),record.platform(),record.gitlabOrigin()));
+                    (record.failure().isEmpty()?"":record.failure()+"；")+"通知未送达："+String.join("；",errors),
+                    record.findings(),record.discarded(),record.ruleStats(),record.subagents(),record.platform(),record.gitlabOrigin(),
+                    record.sourceBranch(),record.targetBranch()));
             }
         }
         Files.deleteIfExists(folder.resolve(record.id()+".json"));
