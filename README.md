@@ -2,6 +2,8 @@
 
 GitHub PR 或 GitLab MR 创建、更新后，助手用 AgentScope Java 2.0.4 的 HarnessAgent 与 Markdown 子智能体声明（安全、测试覆盖、风格与聚焦、仓库专属规则）并行读取改动，结合管理页全局规范与目标分支 `.pr-review/rules/*.md` 仓库专属规则生成中文意见。纯文档或纯配置改动自动跳过测试和风格子智能体；行级意见经过位置、证据和去重校验才回写；整体问题写进同一条持续更新的总结。只发评论，不修改仓库、审批或合并，也不执行待评仓库的脚本和测试。
 
+**日常使用流程**：推代码 → 建 PR 评审 → 在 Grok Bot 看结果决定修还是合（PR 合并前继续往源分支推送新提交会自动触发增量评审；合并操作本身不再触发评审）。
+
 - [在 Linux 部署](docs/deployment.md)：Docker 单实例、HTTPS、环境变量、GitHub / GitLab webhook 与邮件通知。
 - [验收指南](docs/acceptance.md)：本地回归与真实环境验收的边界，含 V0 样本与 AC-01 至 AC-25 的核对方式。
 - [合成样本说明](src/test/resources/quality/README.md)：六类规则、干净对照、增量与提示词注入样本。

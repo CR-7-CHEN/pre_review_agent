@@ -21,23 +21,46 @@ import java.util.function.Supplier;
 
 public class WebhookNotificationSender {
     private static final int MAX_RESPONSE_BYTES = 65536;
+    private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final int DEFAULT_MAX_ATTEMPTS = 3;
+    private static final long DEFAULT_INITIAL_BACKOFF_MS = 2000L;
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
     private final HttpClient client;
     private final Clock clock;
     private final Supplier<String> idGenerator;
+    private final Duration requestTimeout;
+    private final int maxAttempts;
+    private final long initialBackoffMs;
+    private final Sleeper sleeper;
 
     public WebhookNotificationSender() {
-        this(defaultClient(), Clock.systemUTC(), () -> "msg_" + UUID.randomUUID().toString().replace("-", ""));
+        this(defaultClient(), Clock.systemUTC(), () -> "msg_" + UUID.randomUUID().toString().replace("-", ""),
+            DEFAULT_REQUEST_TIMEOUT, DEFAULT_MAX_ATTEMPTS, DEFAULT_INITIAL_BACKOFF_MS, Thread::sleep);
     }
 
     WebhookNotificationSender(HttpClient client, Clock clock, Supplier<String> idGenerator) {
+        this(client, clock, idGenerator, DEFAULT_REQUEST_TIMEOUT, DEFAULT_MAX_ATTEMPTS, DEFAULT_INITIAL_BACKOFF_MS, Thread::sleep);
+    }
+
+    WebhookNotificationSender(HttpClient client, Clock clock, Supplier<String> idGenerator,
+                              Duration requestTimeout, int maxAttempts, long initialBackoffMs, Sleeper sleeper) {
         this.client = client;
         this.clock = clock;
         this.idGenerator = idGenerator;
+        this.requestTimeout = requestTimeout;
+        this.maxAttempts = Math.max(1, maxAttempts);
+        this.initialBackoffMs = Math.max(0L, initialBackoffMs);
+        this.sleeper = sleeper;
     }
 
     private static HttpClient defaultClient() {
         return HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
+            .connectTimeout(Duration.ofSeconds(15))
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
     }
@@ -55,39 +78,61 @@ public class WebhookNotificationSender {
         }
         String body = jsonPayload == null ? "{}" : jsonPayload;
         byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
-        HttpRequest.Builder req = HttpRequest.newBuilder(target)
-            .timeout(Duration.ofSeconds(20))
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("User-Agent", "pr-review-agent")
-            .POST(HttpRequest.BodyPublishers.ofByteArray(bodyBytes));
-        applyAuth(req, settings, body);
-        try {
-            HttpResponse<byte[]> response = BoundedHttp.send(client, req.build(), MAX_RESPONSE_BYTES);
-            int status = response.statusCode();
-            if (status >= 200 && status < 300) return;
-            if (status == 401 || status == 403) {
-                throw new NotificationException("Webhook 鉴权失败（HTTP " + status + "），请核对密钥或鉴权方式");
+        String webhookId = settings.authType() == WebhookNotificationSettings.AuthType.STANDARD_WEBHOOKS
+            ? idGenerator.get() : null;
+
+        long backoffMs = initialBackoffMs;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            HttpRequest.Builder req = HttpRequest.newBuilder(target)
+                .timeout(requestTimeout)
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("User-Agent", "pr-review-agent")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(bodyBytes));
+            applyAuth(req, settings, body, webhookId);
+            NotificationException retryable = null;
+            try {
+                HttpResponse<byte[]> response = BoundedHttp.send(client, req.build(), MAX_RESPONSE_BYTES);
+                int status = response.statusCode();
+                if (status >= 200 && status < 300) return;
+                if (status == 401 || status == 403) {
+                    throw new NotificationException("Webhook 鉴权失败（HTTP " + status + "），请核对密钥或鉴权方式");
+                }
+                if (status >= 300 && status < 400) {
+                    throw new NotificationException("Webhook 地址返回重定向（HTTP " + status + "），请填写最终接收地址");
+                }
+                NotificationException error = new NotificationException("Webhook 发送失败（HTTP " + status + "）");
+                if (status == 429 || status >= 500) {
+                    retryable = error;
+                } else {
+                    throw error;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new NotificationException("Webhook 请求被中止");
+            } catch (IOException e) {
+                retryable = isTimeout(e)
+                    ? new NotificationException("Webhook 请求超时")
+                    : new NotificationException("无法连接 Webhook 服务，请核对地址与网络");
             }
-            if (status >= 300 && status < 400) {
-                throw new NotificationException("Webhook 地址返回重定向（HTTP " + status + "），请填写最终接收地址");
+            if (attempt >= maxAttempts) throw retryable;
+            if (backoffMs > 0) {
+                try {
+                    sleeper.sleep(backoffMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new NotificationException("Webhook 请求被中止");
+                }
+                backoffMs *= 2;
             }
-            throw new NotificationException("Webhook 发送失败（HTTP " + status + "）");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new NotificationException("Webhook 请求被中止");
-        } catch (IOException e) {
-            if (isTimeout(e)) throw new NotificationException("Webhook 请求超时");
-            throw new NotificationException("无法连接 Webhook 服务，请核对地址与网络");
         }
     }
 
-    private void applyAuth(HttpRequest.Builder req, WebhookNotificationSettings settings, String rawBody) {
+    private void applyAuth(HttpRequest.Builder req, WebhookNotificationSettings settings, String rawBody, String webhookId) {
         switch (settings.authType()) {
             case STANDARD_WEBHOOKS -> {
                 if (settings.secret().isBlank()) {
                     throw new NotificationException("Webhook 通知配置不完整：缺少 Signing Secret");
                 }
-                String webhookId = idGenerator.get();
                 String timestamp = String.valueOf(clock.instant().getEpochSecond());
                 String signature = signStandardWebhook(settings.secret(), webhookId, timestamp, rawBody);
                 req.header("webhook-id", webhookId)

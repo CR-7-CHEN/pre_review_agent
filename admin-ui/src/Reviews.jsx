@@ -239,7 +239,7 @@ export default function Reviews({ api }) {
     {
       title: '仓库 / PR·MR',
       key: 'repository',
-      width: '21%',
+      width: '27%',
       render: (_, r) => (
         <Button
           type="link"
@@ -302,21 +302,14 @@ export default function Reviews({ api }) {
       render: (v) => <span className="mono">{formatReviewTime(v)}</span>,
     },
     {
-      title: '说明 / 操作',
+      title: '操作',
       key: 'note',
-      width: '14%',
+      width: '8%',
       align: 'center',
       render: (_, r) => (
-        <div className="record-note-cell">
-          {r.failure && (
-            <span className="record-failure" title={r.failure}>
-              {r.failure}
-            </span>
-          )}
-          <Button size="small" onClick={() => setSelected(r.id)}>
-            查看
-          </Button>
-        </div>
+        <Button size="small" onClick={() => setSelected(r.id)}>
+          查看
+        </Button>
       ),
     },
   ];

@@ -511,24 +511,6 @@ small {
   color: var(--text);
 }
 
-.record-note-cell {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.record-failure {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--muted);
-  text-align: left;
-}
-
 .ant-table-wrapper {
   min-width: 0;
 }

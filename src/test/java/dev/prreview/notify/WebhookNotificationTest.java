@@ -24,10 +24,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.*;
@@ -316,5 +318,87 @@ class WebhookNotificationTest {
         assertThat(payloads).hasSize(2);
         JsonNode withEvidence = mapper.readTree(payloads.get(1));
         assertThat(withEvidence.path("results").get(0).path("evidence").asText()).contains("String secret = load()");
+    }
+
+    @Test void retriesTransientTimeoutAndServerErrorsWithSameWebhookIdAndFailsFastOnAuthError() throws Exception {
+        byte[] rawKey = "retry-signing-key-32-bytes-value".getBytes(StandardCharsets.UTF_8);
+        String whsec = "whsec_" + Base64.getEncoder().encodeToString(rawKey);
+        AtomicInteger flakyCalls = new AtomicInteger();
+        AtomicInteger slowCalls = new AtomicInteger();
+        AtomicInteger authCalls = new AtomicInteger();
+        List<String> seenIds = new CopyOnWriteArrayList<>();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/flaky", ex -> {
+            ex.getRequestBody().readAllBytes();
+            seenIds.add(ex.getRequestHeaders().getFirst("webhook-id"));
+            int n = flakyCalls.incrementAndGet();
+            if (n == 1) {
+                try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+                ex.sendResponseHeaders(200, -1);
+            } else if (n == 2) {
+                ex.sendResponseHeaders(502, -1);
+            } else {
+                ex.sendResponseHeaders(200, -1);
+            }
+            ex.close();
+        });
+        server.createContext("/always-slow", ex -> {
+            ex.getRequestBody().readAllBytes();
+            slowCalls.incrementAndGet();
+            try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+            ex.sendResponseHeaders(200, -1);
+            ex.close();
+        });
+        server.createContext("/auth-fail", ex -> {
+            ex.getRequestBody().readAllBytes();
+            authCalls.incrementAndGet();
+            ex.sendResponseHeaders(401, -1);
+            ex.close();
+        });
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            List<Long> sleeps = new ArrayList<>();
+            AtomicInteger idSeq = new AtomicInteger();
+            var sender = new WebhookNotificationSender(
+                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(),
+                Clock.fixed(Instant.ofEpochSecond(1765872000L), ZoneOffset.UTC),
+                () -> "msg_" + idSeq.incrementAndGet(),
+                Duration.ofMillis(120),
+                3,
+                10L,
+                sleeps::add
+            );
+            String json = mapper.writeValueAsString(WebhookNotificationPayload.testPayload());
+
+            // 第 1 次超时、第 2 次 502、第 3 次 200：应重试成功且复用同一个 webhook-id
+            sender.send(new WebhookNotificationSettings(true, base + "/flaky",
+                WebhookNotificationSettings.AuthType.STANDARD_WEBHOOKS, whsec, false), json);
+            assertThat(flakyCalls.get()).isEqualTo(3);
+            assertThat(seenIds).hasSize(3).containsOnly("msg_1");
+            assertThat(sleeps).containsExactly(10L, 20L);
+
+            // 连续 3 次均超时：抛出“Webhook 请求超时”
+            sleeps.clear();
+            assertThatThrownBy(() -> sender.send(new WebhookNotificationSettings(true, base + "/always-slow",
+                WebhookNotificationSettings.AuthType.BEARER, "token-1", false), json))
+                .isInstanceOf(NotificationException.class)
+                .hasMessage("Webhook 请求超时");
+            assertThat(slowCalls.get()).isEqualTo(3);
+            assertThat(sleeps).containsExactly(10L, 20L);
+
+            // 401 鉴权失败不重试
+            sleeps.clear();
+            assertThatThrownBy(() -> sender.send(new WebhookNotificationSettings(true, base + "/auth-fail",
+                WebhookNotificationSettings.AuthType.BEARER, "token-1", false), json))
+                .isInstanceOf(NotificationException.class)
+                .hasMessageContaining("鉴权失败");
+            assertThat(authCalls.get()).isEqualTo(1);
+            assertThat(sleeps).isEmpty();
+        } finally {
+            server.stop(0);
+        }
     }
 }
