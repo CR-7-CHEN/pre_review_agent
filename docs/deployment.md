@@ -15,6 +15,7 @@
 | `APP_MASTER_KEY` | 32 个随机字节的标准 Base64 编码，用于 AES-GCM。安全生成一次：`openssl rand -base64 32`；将结果保存到密钥管理器并在启动时注入。 |
 | `APP_ADMIN_USERNAME` | 管理员用户名，仅一个账号 |
 | `APP_ADMIN_PASSWORD` | 管理员登录密码（明文）。服务启动时在内存中做 BCrypt 处理，不落盘。更换密码后重新创建容器。 |
+| `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` | **可选（推荐生产配置 MySQL）**。例如 `jdbc:mysql://host:3306/pre_review_agent?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=utf8`。设置后所有 7 类数据（配置、规则、评审/复查记录、PR 会话、队列、Outbox、智能体状态）自动建表并存入 MySQL；首次启动默认开启 `APP_DB_AUTO_MIGRATE=true`，自动幂等迁入 `APP_DATA_DIR` 下已有本地文件（不删除原文件）。也可运行 `java -jar app.jar --migrate-db` 单独执行一次迁移。 |
 
 可交互读取用户名和密码，避免把密码放进命令行：
 

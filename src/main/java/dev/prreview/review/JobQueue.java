@@ -1,8 +1,11 @@
 package dev.prreview.review;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.prreview.storage.DatabaseStore;
 import dev.prreview.storage.JsonStore;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -21,6 +24,7 @@ public class JobQueue {
     private final Archive archive;
     private final JsonStore store;
     private final ObjectMapper mapper;
+    private final DatabaseStore db;
     private final Path file;
     private QueueState state;
     private final ExecutorService workers;
@@ -31,17 +35,31 @@ public class JobQueue {
     private volatile boolean stopping, storageFailed;
     private long lastPrune;
 
+    @Autowired
+    public JobQueue(Policy policy,ReviewService reviews,Archive archive,ObjectMapper mapper,ObjectProvider<DatabaseStore> dbProvider)throws IOException {
+        this(policy,reviews,archive,mapper,dbProvider.getIfAvailable());
+    }
     public JobQueue(Policy policy,ReviewService reviews,Archive archive,ObjectMapper mapper)throws IOException {
-        this.policy=policy;this.reviews=reviews;this.archive=archive;this.mapper=mapper;store=new JsonStore(mapper);
+        this(policy,reviews,archive,mapper,(DatabaseStore)null);
+    }
+    public JobQueue(Policy policy,ReviewService reviews,Archive archive,ObjectMapper mapper,DatabaseStore db)throws IOException {
+        this.policy=policy;this.reviews=reviews;this.archive=archive;this.mapper=mapper;this.db=db;store=new JsonStore(mapper);
         Files.createDirectories(policy.data);file=policy.data.resolve("queue.json");
         lockChannel=FileChannel.open(policy.data.resolve("instance.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
         lock=lockChannel.tryLock();
         if(lock==null){lockChannel.close();throw new IllegalStateException("同一数据卷只允许一个服务实例");}
         RepoCheckout.cleanStale(policy.data);
         reviews.recoverDeliveries();
-        state=store.read(file,QueueState.class).orElseGet(QueueState::new);state.recover();persist();
+        state=loadState();state.recover();persist();
         workers=Executors.newFixedThreadPool(policy.concurrency,r->{Thread t=new Thread(r,"review-worker");t.setDaemon(true);return t;});
         scheduler=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"review-queue");t.setDaemon(true);return t;});
+    }
+    private QueueState loadState()throws IOException {
+        if(db!=null) {
+            var json=db.loadQueueState();
+            return json.isPresent()?mapper.readValue(json.get(),QueueState.class):new QueueState();
+        }
+        return store.read(file,QueueState.class).orElseGet(QueueState::new);
     }
     @EventListener(ApplicationReadyEvent.class)
     public void start(){scheduler.scheduleWithFixedDelay(this::tick,0,200,TimeUnit.MILLISECONDS);}
@@ -100,7 +118,15 @@ public class JobQueue {
         if(!storageFailed)LOG.error("队列状态写入数据卷失败，暂停接收任务并持续重试，请检查数据卷");
         storageFailed=true;
     }
-    private void persist()throws IOException{store.write(file,state);storageFailed=false;}
+    private void persist()throws IOException{
+        if(db!=null) {
+            try { db.saveQueueState(mapper.writeValueAsString(state)); }
+            catch(RuntimeException e) { throw new IOException("队列状态写入数据库失败", e); }
+        } else {
+            store.write(file,state);
+        }
+        storageFailed=false;
+    }
     @PreDestroy public void stop() {
         stopping=true;scheduler.shutdownNow();workers.shutdown();
         try{if(!workers.awaitTermination(25,TimeUnit.SECONDS)){workers.shutdownNow();workers.awaitTermination(5,TimeUnit.SECONDS);}}

@@ -1,0 +1,593 @@
+package dev.prreview.storage;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.prreview.agent.SubagentReview;
+import dev.prreview.agent.Verification;
+import dev.prreview.finding.FindingFilter;
+import dev.prreview.platform.Platform;
+import dev.prreview.review.Archive;
+import dev.prreview.review.Pull;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import javax.sql.DataSource;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.*;
+
+public class DatabaseStore {
+    private static final TypeReference<List<Archive.Issue>> ISSUES_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<String>> STRINGS_TYPE = new TypeReference<>() {};
+    private static final TypeReference<Map<String, FindingFilter.RuleStat>> STATS_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<SubagentReview.SubagentMetric>> SUBAGENTS_TYPE = new TypeReference<>() {};
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final ObjectMapper mapper;
+
+    public DatabaseStore(DataSource dataSource, ObjectMapper mapper) {
+        this.jdbc = new JdbcTemplate(dataSource);
+        this.tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        this.mapper = mapper;
+    }
+
+    public void initializeSchema() throws IOException {
+        String sql = new ClassPathResource("db/schema-mysql.sql").getContentAsString(StandardCharsets.UTF_8);
+        for (String statement : sql.split(";")) {
+            String trimmed = statement.trim();
+            if (!trimmed.isEmpty()) jdbc.execute(trimmed);
+        }
+    }
+
+    // ---- Settings ----
+
+    public Optional<String> loadSettings() {
+        List<String> rows = jdbc.query(
+            "SELECT payload FROM app_settings WHERE id = 1",
+            (rs, i) -> rs.getString(1));
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public void saveSettings(String json) {
+        tx.executeWithoutResult(status -> upsertRow(
+            () -> jdbc.update("UPDATE app_settings SET payload = ? WHERE id = 1", json),
+            () -> jdbc.update("INSERT INTO app_settings (id, payload) VALUES (1, ?)", json)));
+    }
+
+    // ---- Reviews, Verifications & Rule Stats ----
+
+    public boolean reviewExists(String id) {
+        List<Integer> rows = jdbc.query("SELECT 1 FROM review_records WHERE id = ?", (rs, i) -> rs.getInt(1), id);
+        return !rows.isEmpty();
+    }
+
+    public void upsertReview(Archive.Record r) throws IOException {
+        long startedMs = parseEpochMillis(r.startedAt());
+        String findingsJson = mapper.writeValueAsString(r.findings());
+        String discardedJson = mapper.writeValueAsString(r.discarded());
+        String ruleStatsJson = mapper.writeValueAsString(r.ruleStats());
+        String subagentsJson = mapper.writeValueAsString(r.subagents());
+        String failureText = r.failure() == null ? "" : r.failure();
+        List<Verification> verifications = r.verifications() == null ? List.of() : r.verifications();
+
+        List<Object[]> verificationRows = new ArrayList<>(verifications.size());
+        for (int i = 0; i < verifications.size(); i++) {
+            Verification v = verifications.get(i);
+            var c = v.candidate();
+            verificationRows.add(new Object[] {
+                r.id(), i, c.agent(), c.rule(), c.severity(), c.path(), c.line(),
+                mapper.writeValueAsString(c.files() == null ? List.of() : c.files()),
+                v.status().name(), v.published() ? 1 : 0, v.durationMs(),
+                mapper.writeValueAsString(v)
+            });
+        }
+
+        List<Object[]> statRows = new ArrayList<>();
+        if (r.ruleStats() != null) {
+            r.ruleStats().forEach((ruleId, stat) -> {
+                if (ruleId != null && !ruleId.isBlank() && stat != null) {
+                    statRows.add(new Object[] { r.id(), ruleId, stat.triggered(), stat.discarded() });
+                }
+            });
+        }
+
+        tx.executeWithoutResult(status -> {
+            upsertRow(
+                () -> jdbc.update(
+                    "UPDATE review_records SET platform=?, gitlab_origin=?, repository=?, pr_number=?, head_sha=?, " +
+                    "source_branch=?, target_branch=?, status=?, started_at=?, started_at_ms=?, duration_ms=?, " +
+                    "model_calls=?, finding_count=?, verification_count=?, failure_text=?, findings_json=?, " +
+                    "discarded_json=?, rule_stats_json=?, subagents_json=? WHERE id=?",
+                    r.platform(), r.gitlabOrigin(), r.repository(), r.number(), r.head(),
+                    r.sourceBranch(), r.targetBranch(), r.status(), r.startedAt(), startedMs, r.durationMs(),
+                    r.modelCalls(), r.findingCount(), verifications.size(), failureText, findingsJson,
+                    discardedJson, ruleStatsJson, subagentsJson, r.id()),
+                () -> jdbc.update(
+                    "INSERT INTO review_records (id, platform, gitlab_origin, repository, pr_number, head_sha, " +
+                    "source_branch, target_branch, status, started_at, started_at_ms, duration_ms, model_calls, " +
+                    "finding_count, verification_count, failure_text, findings_json, discarded_json, rule_stats_json, subagents_json) " +
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    r.id(), r.platform(), r.gitlabOrigin(), r.repository(), r.number(), r.head(),
+                    r.sourceBranch(), r.targetBranch(), r.status(), r.startedAt(), startedMs, r.durationMs(),
+                    r.modelCalls(), r.findingCount(), verifications.size(), failureText, findingsJson,
+                    discardedJson, ruleStatsJson, subagentsJson));
+
+            jdbc.update("DELETE FROM review_verifications WHERE review_id = ?", r.id());
+            for (Object[] row : verificationRows) {
+                jdbc.update(
+                    "INSERT INTO review_verifications (review_id, item_index, agent, rule_id, severity, file_path, " +
+                    "line_no, files_json, status, published, duration_ms, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    row);
+            }
+
+            jdbc.update("DELETE FROM review_rule_stats WHERE review_id = ?", r.id());
+            for (Object[] row : statRows) {
+                jdbc.update(
+                    "INSERT INTO review_rule_stats (review_id, rule_id, triggered_count, discarded_count) VALUES (?,?,?,?)",
+                    row);
+            }
+        });
+    }
+
+    public Optional<Archive.Record> findReview(String id) throws IOException {
+        List<Archive.Record> rows = jdbc.query(
+            "SELECT id, platform, gitlab_origin, repository, pr_number, head_sha, source_branch, target_branch, " +
+            "status, started_at, duration_ms, model_calls, finding_count, failure_text, findings_json, " +
+            "discarded_json, rule_stats_json, subagents_json FROM review_records WHERE id = ?",
+            (rs, i) -> readRecordRow(rs, loadVerificationsFor(id)),
+            id);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public Optional<Verification> findVerification(String reviewId, int index) {
+        List<String> rows = jdbc.query(
+            "SELECT payload_json FROM review_verifications WHERE review_id = ? AND item_index = ?",
+            (rs, i) -> rs.getString(1),
+            reviewId, index);
+        if (rows.isEmpty()) return Optional.empty();
+        return Optional.of(readJson(rows.get(0), Verification.class));
+    }
+
+    public List<Archive.Record> listReviews() {
+        Map<String, List<Verification>> allVerifications = new HashMap<>();
+        jdbc.query(
+            "SELECT review_id, payload_json FROM review_verifications ORDER BY review_id, item_index ASC",
+            rs -> {
+                String reviewId = rs.getString(1);
+                Verification v = readJson(rs.getString(2), Verification.class);
+                allVerifications.computeIfAbsent(reviewId, k -> new ArrayList<>()).add(v);
+            });
+        return jdbc.query(
+            "SELECT id, platform, gitlab_origin, repository, pr_number, head_sha, source_branch, target_branch, " +
+            "status, started_at, duration_ms, model_calls, finding_count, failure_text, findings_json, " +
+            "discarded_json, rule_stats_json, subagents_json FROM review_records ORDER BY started_at_ms DESC, id ASC",
+            (rs, i) -> {
+                String id = rs.getString("id");
+                return readRecordRow(rs, allVerifications.getOrDefault(id, List.of()));
+            });
+    }
+
+    public Map<String, Object> pageReviews(int page, int size, String status, String keyword) {
+        String query = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> params = new ArrayList<>();
+        if (status != null && !"ALL".equals(status)) {
+            where.append(" AND status = ?");
+            params.add(status);
+        }
+        if (!query.isEmpty()) {
+            String like = "%" + escapeLike(query) + "%";
+            where.append(" AND (LOWER(repository) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(source_branch,'')) LIKE ? ESCAPE '\\' " +
+                "OR LOWER(COALESCE(target_branch,'')) LIKE ? ESCAPE '\\' OR CAST(pr_number AS CHAR) LIKE ? ESCAPE '\\' " +
+                "OR LOWER(head_sha) LIKE ? ESCAPE '\\' OR LOWER(failure_text) LIKE ? ESCAPE '\\')");
+            for (int k = 0; k < 6; k++) params.add(like);
+        }
+
+        Integer totalObj = jdbc.queryForObject("SELECT COUNT(*) FROM review_records" + where, Integer.class, params.toArray());
+        int total = totalObj == null ? 0 : totalObj;
+
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(size);
+        pageParams.add((page - 1) * size);
+        List<Map<String, Object>> items = jdbc.query(
+            "SELECT id, platform, gitlab_origin, repository, pr_number, head_sha, source_branch, target_branch, " +
+            "status, started_at, duration_ms, model_calls, finding_count, failure_text, verification_count " +
+            "FROM review_records" + where + " ORDER BY started_at_ms DESC, id ASC LIMIT ? OFFSET ?",
+            (rs, i) -> readReviewHeader(rs),
+            pageParams.toArray());
+
+        return Map.of("items", items, "total", total, "page", page, "size", size, "counts", Map.of());
+    }
+
+    public Map<String, Object> pageVerifications(int page, int size, String status, String keyword, String reviewId) {
+        String query = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
+        StringBuilder baseWhere = new StringBuilder(" WHERE 1=1");
+        List<Object> baseParams = new ArrayList<>();
+        if (reviewId != null) {
+            baseWhere.append(" AND v.review_id = ?");
+            baseParams.add(reviewId);
+        }
+        if (!query.isEmpty()) {
+            String like = "%" + escapeLike(query) + "%";
+            if (reviewId != null) {
+                baseWhere.append(" AND (LOWER(COALESCE(v.rule_id,'')) LIKE ? ESCAPE '\\' " +
+                    "OR LOWER(COALESCE(v.file_path,'')) LIKE ? ESCAPE '\\' " +
+                    "OR LOWER(COALESCE(v.files_json,'')) LIKE ? ESCAPE '\\')");
+                for (int k = 0; k < 3; k++) baseParams.add(like);
+            } else {
+                baseWhere.append(" AND (LOWER(r.repository) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(r.source_branch,'')) LIKE ? ESCAPE '\\' " +
+                    "OR LOWER(COALESCE(r.target_branch,'')) LIKE ? ESCAPE '\\' OR CAST(r.pr_number AS CHAR) LIKE ? ESCAPE '\\' " +
+                    "OR LOWER(r.head_sha) LIKE ? ESCAPE '\\' OR LOWER(r.failure_text) LIKE ? ESCAPE '\\' " +
+                    "OR LOWER(COALESCE(v.rule_id,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(v.file_path,'')) LIKE ? ESCAPE '\\' " +
+                    "OR LOWER(COALESCE(v.agent,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(v.files_json,'')) LIKE ? ESCAPE '\\')");
+                for (int k = 0; k < 10; k++) baseParams.add(like);
+            }
+        }
+
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        jdbc.query(
+            "SELECT v.status, COUNT(*) AS cnt FROM review_verifications v JOIN review_records r ON v.review_id = r.id" +
+            baseWhere + " GROUP BY v.status",
+            rs -> { counts.put(rs.getString(1), rs.getInt(2)); },
+            baseParams.toArray());
+
+        StringBuilder filterWhere = new StringBuilder(baseWhere);
+        List<Object> filterParams = new ArrayList<>(baseParams);
+        if (status != null && !"ALL".equals(status)) {
+            filterWhere.append(" AND v.status = ?");
+            filterParams.add(status);
+        }
+
+        Integer totalObj = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM review_verifications v JOIN review_records r ON v.review_id = r.id" + filterWhere,
+            Integer.class, filterParams.toArray());
+        int total = totalObj == null ? 0 : totalObj;
+
+        List<Object> pageParams = new ArrayList<>(filterParams);
+        pageParams.add(size);
+        pageParams.add((page - 1) * size);
+        List<Map<String, Object>> items = jdbc.query(
+            "SELECT r.id, r.platform, r.gitlab_origin, r.repository, r.pr_number, r.head_sha, r.source_branch, " +
+            "r.target_branch, r.status AS r_status, r.started_at, r.duration_ms AS r_duration_ms, r.model_calls, " +
+            "r.finding_count, r.failure_text, r.verification_count, " +
+            "v.item_index, v.agent, v.rule_id, v.severity, v.file_path, v.line_no, v.files_json, v.status AS v_status, " +
+            "v.published, v.duration_ms AS v_duration_ms " +
+            "FROM review_verifications v JOIN review_records r ON v.review_id = r.id" + filterWhere +
+            " ORDER BY r.started_at_ms DESC, r.id ASC, v.item_index ASC LIMIT ? OFFSET ?",
+            (rs, i) -> {
+                Map<String, Object> item = readReviewHeader(rs, "r_status", "r_duration_ms");
+                String parentId = (String) item.get("id");
+                int idx = rs.getInt("item_index");
+                item.put("reviewId", parentId);
+                item.put("id", parentId + "/" + idx);
+                item.put("index", idx);
+                item.put("agent", rs.getString("agent"));
+                item.put("rule", rs.getString("rule_id"));
+                item.put("severity", rs.getString("severity"));
+                item.put("path", rs.getString("file_path"));
+                int lineVal = rs.getInt("line_no");
+                item.put("line", rs.wasNull() ? null : lineVal);
+                item.put("files", readJson(rs.getString("files_json"), STRINGS_TYPE));
+                item.put("status", rs.getString("v_status"));
+                item.put("published", rs.getInt("published") != 0);
+                item.put("durationMs", rs.getLong("v_duration_ms"));
+                return item;
+            },
+            pageParams.toArray());
+
+        return Map.of("items", items, "total", total, "page", page, "size", size, "counts", counts);
+    }
+
+    public Map<String, FindingFilter.RuleStat> ruleStats() {
+        Map<String, FindingFilter.RuleStat> totals = new LinkedHashMap<>();
+        jdbc.query(
+            "SELECT rule_id, SUM(triggered_count) AS t_sum, SUM(discarded_count) AS d_sum " +
+            "FROM review_rule_stats GROUP BY rule_id ORDER BY rule_id ASC",
+            rs -> { totals.put(rs.getString(1), new FindingFilter.RuleStat(rs.getInt(2), rs.getInt(3))); });
+        return Map.copyOf(totals);
+    }
+
+    public void pruneReviewsBefore(long cutoffEpochMs) {
+        tx.executeWithoutResult(status -> {
+            List<String> expired = jdbc.query(
+                "SELECT id FROM review_records WHERE started_at_ms < ?",
+                (rs, i) -> rs.getString(1),
+                cutoffEpochMs);
+            for (String id : expired) {
+                jdbc.update("DELETE FROM review_verifications WHERE review_id = ?", id);
+                jdbc.update("DELETE FROM review_rule_stats WHERE review_id = ?", id);
+                jdbc.update("DELETE FROM review_records WHERE id = ?", id);
+            }
+        });
+    }
+
+    // ---- PR Sessions ----
+
+    public static String sessionKey(Pull pull) {
+        String raw;
+        if (pull.gitlabOrigin() != null) {
+            raw = "gitlab:" + pull.instanceId() + ":" + pull.repository() + "#" + pull.number();
+        } else if (pull.platform() == Platform.GITLAB) {
+            raw = "gitlab:" + pull.repository() + "#" + pull.number();
+        } else {
+            raw = "github:" + pull.repository() + "#" + pull.number();
+        }
+        return raw.length() <= 255 ? raw : "sha256:" + sha256Hex(raw);
+    }
+
+    public Optional<Archive.Session> loadSession(Pull pull) {
+        List<String> rows = jdbc.query(
+            "SELECT payload_json FROM pr_sessions WHERE session_key = ?",
+            (rs, i) -> rs.getString(1),
+            sessionKey(pull));
+        return rows.isEmpty() ? Optional.empty() : Optional.of(readJson(rows.get(0), Archive.Session.class));
+    }
+
+    public void saveSession(Pull pull, Archive.Session session) throws IOException {
+        String key = sessionKey(pull);
+        String json = mapper.writeValueAsString(session);
+        upsertSessionRaw(key, pull.platform().name(), pull.gitlabOrigin(), pull.repository(), pull.number(), json);
+    }
+
+    public boolean sessionExists(String key) {
+        List<Integer> rows = jdbc.query("SELECT 1 FROM pr_sessions WHERE session_key = ?", (rs, i) -> rs.getInt(1), key);
+        return !rows.isEmpty();
+    }
+
+    public void upsertSessionRaw(String key, String platform, String gitlabOrigin, String repository, int prNumber, String json) {
+        String safeKey = key.length() <= 255 ? key : "sha256:" + sha256Hex(key);
+        tx.executeWithoutResult(status -> upsertRow(
+            () -> jdbc.update("UPDATE pr_sessions SET payload_json = ? WHERE session_key = ?", json, safeKey),
+            () -> jdbc.update(
+                "INSERT INTO pr_sessions (session_key, platform, gitlab_origin, repository, pr_number, payload_json) VALUES (?,?,?,?,?,?)",
+                safeKey, platform, gitlabOrigin, repository, prNumber, json)));
+    }
+
+    public void deleteSession(Pull pull) {
+        jdbc.update("DELETE FROM pr_sessions WHERE session_key = ?", sessionKey(pull));
+    }
+
+    // ---- Rules ----
+
+    public boolean hasAnyRules() {
+        List<Integer> rows = jdbc.query("SELECT 1 FROM review_rules LIMIT 1", (rs, i) -> rs.getInt(1));
+        return !rows.isEmpty();
+    }
+
+    public Optional<String> loadRule(String category, String key) {
+        List<String> rows = jdbc.query(
+            "SELECT content FROM review_rules WHERE category = ? AND rule_key = ?",
+            (rs, i) -> rs.getString(1),
+            category, key);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public Map<String, String> listRules(String category) {
+        Map<String, String> map = new LinkedHashMap<>();
+        jdbc.query(
+            "SELECT rule_key, content FROM review_rules WHERE category = ? ORDER BY rule_key ASC",
+            rs -> { map.put(rs.getString(1), rs.getString(2)); },
+            category);
+        return map;
+    }
+
+    public void upsertRule(String category, String key, String content) {
+        tx.executeWithoutResult(status -> upsertRow(
+            () -> jdbc.update("UPDATE review_rules SET content = ? WHERE category = ? AND rule_key = ?", content, category, key),
+            () -> jdbc.update("INSERT INTO review_rules (category, rule_key, content) VALUES (?,?,?)", category, key, content)));
+    }
+
+    public boolean deleteRule(String category, String key) {
+        return jdbc.update("DELETE FROM review_rules WHERE category = ? AND rule_key = ?", category, key) > 0;
+    }
+
+    // ---- Queue State ----
+
+    public Optional<String> loadQueueState() {
+        List<String> rows = jdbc.query("SELECT payload_json FROM job_queue_state WHERE id = 1", (rs, i) -> rs.getString(1));
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public void saveQueueState(String json) {
+        tx.executeWithoutResult(status -> upsertRow(
+            () -> jdbc.update("UPDATE job_queue_state SET payload_json = ? WHERE id = 1", json),
+            () -> jdbc.update("INSERT INTO job_queue_state (id, payload_json) VALUES (1, ?)", json)));
+    }
+
+    // ---- Notification Outbox ----
+
+    public boolean outboxExists(String recordId) {
+        List<Integer> rows = jdbc.query("SELECT 1 FROM notification_outbox WHERE record_id = ?", (rs, i) -> rs.getInt(1), recordId);
+        return !rows.isEmpty();
+    }
+
+    public void putOutbox(String recordId, String startedAt, String json) {
+        tx.executeWithoutResult(status -> upsertRow(
+            () -> jdbc.update("UPDATE notification_outbox SET started_at = ?, payload_json = ? WHERE record_id = ?", startedAt, json, recordId),
+            () -> jdbc.update("INSERT INTO notification_outbox (record_id, started_at, payload_json) VALUES (?,?,?)", recordId, startedAt, json)));
+    }
+
+    public List<String> listOutboxOrdered() {
+        return jdbc.query(
+            "SELECT payload_json FROM notification_outbox ORDER BY started_at ASC, record_id ASC",
+            (rs, i) -> rs.getString(1));
+    }
+
+    public void deleteOutbox(String recordId) {
+        jdbc.update("DELETE FROM notification_outbox WHERE record_id = ?", recordId);
+    }
+
+    // ---- Agent State ----
+
+    public void saveAgentState(String user, String session, String key, String encryptedPayload) {
+        String u = normalizeKey(user == null ? "anonymous" : user, 64);
+        String s = normalizeKey(session, 255);
+        String k = normalizeKey(key, 128);
+        tx.executeWithoutResult(status -> upsertRow(
+            () -> jdbc.update("UPDATE agent_states SET payload = ? WHERE user_id = ? AND session_id = ? AND state_key = ?", encryptedPayload, u, s, k),
+            () -> jdbc.update("INSERT INTO agent_states (user_id, session_id, state_key, payload) VALUES (?,?,?,?)", u, s, k, encryptedPayload)));
+    }
+
+    public Optional<String> loadAgentState(String user, String session, String key) {
+        String u = normalizeKey(user == null ? "anonymous" : user, 64);
+        String s = normalizeKey(session, 255);
+        String k = normalizeKey(key, 128);
+        List<String> rows = jdbc.query(
+            "SELECT payload FROM agent_states WHERE user_id = ? AND session_id = ? AND state_key = ?",
+            (rs, i) -> rs.getString(1),
+            u, s, k);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public boolean existsAgentSession(String user, String session) {
+        String u = normalizeKey(user == null ? "anonymous" : user, 64);
+        String s = normalizeKey(session, 255);
+        List<Integer> rows = jdbc.query(
+            "SELECT 1 FROM agent_states WHERE user_id = ? AND session_id = ? LIMIT 1",
+            (rs, i) -> rs.getInt(1),
+            u, s);
+        return !rows.isEmpty();
+    }
+
+    public void deleteAgentSession(String user, String session) {
+        String u = normalizeKey(user == null ? "anonymous" : user, 64);
+        String s = normalizeKey(session, 255);
+        jdbc.update("DELETE FROM agent_states WHERE user_id = ? AND session_id = ?", u, s);
+    }
+
+    public void deleteAgentState(String user, String session, String key) {
+        String u = normalizeKey(user == null ? "anonymous" : user, 64);
+        String s = normalizeKey(session, 255);
+        String k = normalizeKey(key, 128);
+        jdbc.update("DELETE FROM agent_states WHERE user_id = ? AND session_id = ? AND state_key = ?", u, s, k);
+    }
+
+    public Set<String> listAgentSessionIds(String user) {
+        String u = normalizeKey(user == null ? "anonymous" : user, 64);
+        List<String> rows = jdbc.query(
+            "SELECT DISTINCT session_id FROM agent_states WHERE user_id = ?",
+            (rs, i) -> rs.getString(1),
+            u);
+        return new HashSet<>(rows);
+    }
+
+    // ---- Row counts summary (for diagnostics & migration verification) ----
+
+    public Map<String, Integer> tableCounts() {
+        Map<String, Integer> result = new LinkedHashMap<>();
+        for (String table : List.of("app_settings", "review_records", "review_verifications", "review_rule_stats",
+                "pr_sessions", "review_rules", "job_queue_state", "notification_outbox", "agent_states")) {
+            Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
+            result.put(table, c == null ? 0 : c);
+        }
+        return result;
+    }
+
+    // ---- Helpers ----
+
+    private List<Verification> loadVerificationsFor(String reviewId) {
+        return jdbc.query(
+            "SELECT payload_json FROM review_verifications WHERE review_id = ? ORDER BY item_index ASC",
+            (rs, i) -> readJson(rs.getString(1), Verification.class),
+            reviewId);
+    }
+
+    private Archive.Record readRecordRow(ResultSet rs, List<Verification> verifications) throws SQLException {
+        return new Archive.Record(
+            rs.getString("id"),
+            rs.getString("repository"),
+            rs.getInt("pr_number"),
+            rs.getString("head_sha"),
+            rs.getString("status"),
+            rs.getString("started_at"),
+            rs.getLong("duration_ms"),
+            rs.getInt("model_calls"),
+            rs.getInt("finding_count"),
+            rs.getString("failure_text"),
+            readJson(rs.getString("findings_json"), ISSUES_TYPE),
+            readJson(rs.getString("discarded_json"), STRINGS_TYPE),
+            readJson(rs.getString("rule_stats_json"), STATS_TYPE),
+            readJson(rs.getString("subagents_json"), SUBAGENTS_TYPE),
+            rs.getString("platform"),
+            rs.getString("gitlab_origin"),
+            rs.getString("source_branch"),
+            rs.getString("target_branch"),
+            verifications
+        );
+    }
+
+    private static Map<String, Object> readReviewHeader(ResultSet rs) throws SQLException {
+        return readReviewHeader(rs, "status", "duration_ms");
+    }
+
+    private static Map<String, Object> readReviewHeader(ResultSet rs, String statusCol, String durationCol) throws SQLException {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("id", rs.getString("id"));
+        item.put("repository", rs.getString("repository"));
+        item.put("number", rs.getInt("pr_number"));
+        item.put("head", rs.getString("head_sha"));
+        item.put("platform", rs.getString("platform"));
+        String gitlabOrigin = rs.getString("gitlab_origin");
+        if (gitlabOrigin != null) item.put("gitlabOrigin", gitlabOrigin);
+        String sourceBranch = rs.getString("source_branch");
+        if (sourceBranch != null) item.put("sourceBranch", sourceBranch);
+        String targetBranch = rs.getString("target_branch");
+        if (targetBranch != null) item.put("targetBranch", targetBranch);
+        item.put("status", rs.getString(statusCol));
+        item.put("startedAt", rs.getString("started_at"));
+        item.put("durationMs", rs.getLong(durationCol));
+        item.put("modelCalls", rs.getInt("model_calls"));
+        item.put("findingCount", rs.getInt("finding_count"));
+        item.put("failure", rs.getString("failure_text"));
+        item.put("verificationCount", rs.getInt("verification_count"));
+        return item;
+    }
+
+    private <T> T readJson(String json, Class<T> type) {
+        try { return mapper.readValue(json, type); }
+        catch (IOException e) { throw new IllegalStateException("数据库 JSON 反序列化失败", e); }
+    }
+
+    private <T> T readJson(String json, TypeReference<T> type) {
+        try { return mapper.readValue(json, type); }
+        catch (IOException e) { throw new IllegalStateException("数据库 JSON 反序列化失败", e); }
+    }
+
+    private static void upsertRow(java.util.function.IntSupplier updater, java.util.function.IntSupplier inserter) {
+        if (updater.getAsInt() > 0) return;
+        try { inserter.getAsInt(); }
+        catch (DuplicateKeyException e) { updater.getAsInt(); }
+    }
+
+    private static long parseEpochMillis(String iso) {
+        try { return Instant.parse(iso).toEpochMilli(); }
+        catch (Exception e) { return Instant.now().toEpochMilli(); }
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static String normalizeKey(String raw, int maxLen) {
+        if (raw == null) return "";
+        return raw.length() <= maxLen ? raw : sha256Hex(raw);
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

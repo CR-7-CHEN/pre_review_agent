@@ -1,5 +1,7 @@
 package dev.prreview.agent;
 
+import dev.prreview.storage.DatabaseStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.ClassPathResource;
@@ -23,6 +25,7 @@ public class RuleWorkspace {
     private final Path subagents;
     private final Path instructions;
     private final Path sequence;
+    private final DatabaseStore db;
 
     public record Rule(String id, String content) {}
     public record Snapshot(String prompt, Set<String> ruleIds, String instructions, List<Rule> globalRules, List<Rule> repoRules) {
@@ -44,11 +47,16 @@ public class RuleWorkspace {
     }
 
     @Autowired
-    public RuleWorkspace(Environment env) throws IOException {
-        this(Path.of(env.getProperty("APP_DATA_DIR", "./data")));
+    public RuleWorkspace(Environment env, ObjectProvider<DatabaseStore> dbProvider) throws IOException {
+        this(Path.of(env.getProperty("APP_DATA_DIR", "./data")), dbProvider.getIfAvailable());
     }
 
     public RuleWorkspace(Path data) throws IOException {
+        this(data, null);
+    }
+
+    public RuleWorkspace(Path data, DatabaseStore db) throws IOException {
+        this.db = db;
         Path dir = data.resolve("rules");
         skills = dir.resolve("skills");
         subagents = dir.resolve("subagents");
@@ -57,6 +65,10 @@ public class RuleWorkspace {
         if (Files.isSymbolicLink(dir) || Files.isSymbolicLink(skills) || Files.isSymbolicLink(subagents)) throw new IOException("规则目录无效");
         Files.createDirectories(skills);
         Files.createDirectories(subagents);
+        if (db != null) {
+            initializeDatabaseRules();
+            return;
+        }
         if (!Files.exists(instructions, LinkOption.NOFOLLOW_LINKS)) {
             atomicWrite(instructions, template("AGENTS.md"));
         } else if (isOldDefault(readFile(instructions))) {
@@ -76,15 +88,55 @@ public class RuleWorkspace {
         }
     }
 
+    private void initializeDatabaseRules() throws IOException {
+        var existingInst = db.loadRule("INSTRUCTIONS", "AGENTS.md");
+        if (existingInst.isEmpty() || isOldDefault(existingInst.get())) {
+            db.upsertRule("INSTRUCTIONS", "AGENTS.md", template("AGENTS.md"));
+        }
+        if (db.loadRule("META", "last_rule_id").isEmpty()) {
+            var existingRules = db.listRules("RULE");
+            if (existingRules.isEmpty()) {
+                for (int i = 1; i <= 6; i++) {
+                    String id = "R" + i;
+                    db.upsertRule("RULE", id, template("skills/" + id + ".md"));
+                }
+            }
+            db.upsertRule("META", "last_rule_id", Integer.toString(highestRuleNumber(ids())));
+        }
+        for (String name : List.of("security", "testing", "style", "team")) {
+            String key = name + ".md";
+            String content = db.loadRule("SUBAGENT", key).orElse(null);
+            if (content == null) {
+                content = template("subagents/" + key);
+                db.upsertRule("SUBAGENT", key, content);
+            }
+            atomicWrite(subagents.resolve(key), content);
+        }
+    }
+
     public Path subagentsDirectory() { return subagents; }
 
     public synchronized List<Rule> list() throws IOException {
+        if (db != null) {
+            var map = db.listRules("RULE");
+            List<Rule> result = new ArrayList<>();
+            for (String id : sortedRuleIds(map.keySet())) result.add(new Rule(id, map.get(id)));
+            return List.copyOf(result);
+        }
         List<Rule> result = new ArrayList<>();
         for (String id : ids()) result.add(new Rule(id, readFile(ruleFile(id))));
         return List.copyOf(result);
     }
 
     public synchronized Snapshot snapshot() throws IOException {
+        if (db != null) {
+            String general = db.loadRule("INSTRUCTIONS", "AGENTS.md").orElse(template("AGENTS.md"));
+            if (isOldDefault(general)) {
+                general = template("AGENTS.md");
+                db.upsertRule("INSTRUCTIONS", "AGENTS.md", general);
+            }
+            return buildSnapshot(general, list(), List.of());
+        }
         String general = readFile(instructions);
         if (isOldDefault(general)) {
             general = template("AGENTS.md");
@@ -120,26 +172,53 @@ public class RuleWorkspace {
         if (existing.size() >= MAX_RULES)
             throw new IllegalArgumentException("最多保存 " + MAX_RULES + " 条规则，请先删除一条再新增。");
         int last;
-        try { last = Integer.parseInt(readFile(sequence).trim()); }
-        catch (NumberFormatException e) { throw new IOException("规则编号记录无效", e); }
+        try {
+            String rawLast = db != null
+                ? db.loadRule("META", "last_rule_id").orElse(Integer.toString(highestRuleNumber(existing))).trim()
+                : readFile(sequence).trim();
+            last = Integer.parseInt(rawLast);
+        } catch (NumberFormatException e) { throw new IOException("规则编号记录无效", e); }
         int highest = Math.max(last, highestRuleNumber(existing));
         if (highest >= 999999999) throw new IOException("规则编号已用完");
         int next = highest + 1;
         String id = "R" + next;
-        atomicWrite(sequence, Integer.toString(next));
-        atomicWrite(ruleFile(id), content);
+        if (db != null) {
+            db.upsertRule("META", "last_rule_id", Integer.toString(next));
+            db.upsertRule("RULE", id, content);
+        } else {
+            atomicWrite(sequence, Integer.toString(next));
+            atomicWrite(ruleFile(id), content);
+        }
         return new Rule(id, content);
     }
 
     public synchronized Rule update(String id, String previous, String content) throws IOException {
         validate(content);
+        if (db != null) {
+            checkedCurrentDb(id, previous);
+            db.upsertRule("RULE", id, content);
+            return new Rule(id, content);
+        }
         Path file = checkedCurrent(id, previous);
         atomicWrite(file, content);
         return new Rule(id, content);
     }
 
     public synchronized void delete(String id, String previous) throws IOException {
+        if (db != null) {
+            checkedCurrentDb(id, previous);
+            db.deleteRule("RULE", id);
+            return;
+        }
         Files.delete(checkedCurrent(id, previous));
+    }
+
+    private void checkedCurrentDb(String id, String previous) throws IOException {
+        if (id == null || !RULE_ID.matcher(id).matches()) throw new IllegalArgumentException("无效的规则编号。");
+        if (previous == null) throw new IllegalArgumentException("请提供编辑前的规则内容。");
+        var current = db.loadRule("RULE", id);
+        if (current.isEmpty()) throw new NoSuchFileException(id);
+        if (!current.get().equals(previous)) throw new Conflict();
     }
 
     private Path checkedCurrent(String id, String previous) throws IOException {
@@ -151,6 +230,7 @@ public class RuleWorkspace {
     }
 
     private List<String> ids() throws IOException {
+        if (db != null) return sortedRuleIds(db.listRules("RULE").keySet());
         List<String> ids = new ArrayList<>();
         try (var files = Files.newDirectoryStream(skills, "*.md")) {
             for (Path file : files) {
@@ -159,6 +239,16 @@ public class RuleWorkspace {
                 if (!RULE_ID.matcher(id).matches()) throw new IOException("规则文件名应使用 R 加正整数");
                 ids.add(id);
             }
+        }
+        ids.sort(Comparator.comparingInt(id -> Integer.parseInt(id.substring(1))));
+        return ids;
+    }
+
+    private static List<String> sortedRuleIds(Collection<String> rawIds) throws IOException {
+        List<String> ids = new ArrayList<>();
+        for (String id : rawIds) {
+            if (!RULE_ID.matcher(id).matches()) throw new IOException("规则文件名应使用 R 加正整数");
+            ids.add(id);
         }
         ids.sort(Comparator.comparingInt(id -> Integer.parseInt(id.substring(1))));
         return ids;

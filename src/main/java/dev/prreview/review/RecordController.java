@@ -54,7 +54,6 @@ public class RecordController {
 
     @GetMapping("/api/admin/reviews/{id}/verifications/{index}")
     public ResponseEntity<Verification> verification(@PathVariable String id, @PathVariable int index) throws IOException {
-        return ResponseEntity.of(archive.record(id).map(Archive.Record::verifications)
-            .filter(list -> index >= 0 && index < list.size()).map(list -> list.get(index)));
+        return ResponseEntity.of(archive.verification(id, index));
     }
 }

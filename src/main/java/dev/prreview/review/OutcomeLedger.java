@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.prreview.admin.SecretCipher;
 import dev.prreview.notify.*;
+import dev.prreview.storage.DatabaseStore;
 import dev.prreview.storage.JsonStore;
 import java.nio.file.*;
 import java.io.*;
@@ -23,8 +24,12 @@ public final class OutcomeLedger {
     private final Archive archive;
     private final NotificationService notifications;
     private final ObjectMapper mapper;
+    private final DatabaseStore db;
     public OutcomeLedger(Path data,SecretCipher cipher,JsonStore store,Archive archive,NotificationService notifications,ObjectMapper mapper) {
-        folder=data.resolve("outbox");this.cipher=cipher;this.store=store;this.archive=archive;this.notifications=notifications;this.mapper=mapper;
+        this(data,cipher,store,archive,notifications,mapper,null);
+    }
+    public OutcomeLedger(Path data,SecretCipher cipher,JsonStore store,Archive archive,NotificationService notifications,ObjectMapper mapper,DatabaseStore db) {
+        folder=data.resolve("outbox");this.cipher=cipher;this.store=store;this.archive=archive;this.notifications=notifications;this.mapper=mapper;this.db=db;
     }
     public void commit(Pull pull,Archive.Session session,Archive.Record record,NotificationSettings notification,String subject,String text)throws IOException {
         commit(pull,session,record,notification,subject,text,null,null);
@@ -38,10 +43,15 @@ public final class OutcomeLedger {
         }
         var entry=new Entry(pull,session,record,cipher.encrypt(mapper.writeValueAsString(notification),"notification:"+record.id()),subject,null,
             cipher.encrypt(text,"notification-text:"+record.id()),encWebhook,encWebhookPayload);
-        store.write(folder.resolve(record.id()+".json"),entry);
+        if(db!=null) db.putOutbox(record.id(),record.startedAt(),mapper.writeValueAsString(entry));
+        else store.write(folder.resolve(record.id()+".json"),entry);
         deliver(entry);
     }
     public void recover()throws IOException {
+        if(db!=null) {
+            for(String json:db.listOutboxOrdered()) deliver(mapper.readValue(json,Entry.class));
+            return;
+        }
         if(!Files.isDirectory(folder))return;
         List<Entry> entries=new ArrayList<>();
         try(var files=Files.newDirectoryStream(folder,"*.json")){for(Path path:files)store.read(path,Entry.class).ifPresent(entries::add);}
@@ -82,6 +92,7 @@ public final class OutcomeLedger {
                     record.sourceBranch(),record.targetBranch(),record.verifications()));
             }
         }
-        Files.deleteIfExists(folder.resolve(record.id()+".json"));
+        if(db!=null) db.deleteOutbox(record.id());
+        else Files.deleteIfExists(folder.resolve(record.id()+".json"));
     }
 }

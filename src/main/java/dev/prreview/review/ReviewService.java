@@ -6,11 +6,13 @@ import dev.prreview.agent.*;
 import dev.prreview.finding.*;
 import dev.prreview.notify.*;
 import dev.prreview.platform.*;
+import dev.prreview.storage.DatabaseStore;
 import dev.prreview.storage.JsonStore;
 import dev.prreview.tools.ReviewTools;
 import dev.prreview.workspace.SafeFiles;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.state.AgentStateStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
@@ -53,7 +55,7 @@ public class ReviewService {
     });
     @Autowired
     public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
-                         Archive archive,ObjectMapper mapper,Environment env,RuleWorkspace rules)throws Exception {
+                         Archive archive,ObjectMapper mapper,Environment env,RuleWorkspace rules,ObjectProvider<DatabaseStore> dbProvider)throws Exception {
         this.policy=policy;this.platform=platform;this.settings=settings;this.notifications=notifications;this.archive=archive;
         sources=(pull,base,targetBranch)->{
             if(pull.platform()==Platform.GITLAB) {
@@ -64,9 +66,10 @@ public class ReviewService {
             return new RepoCheckout(policy,pull,base,targetBranch,settings.githubToken(),null);
         };
         this.rules=rules;
+        var db=dbProvider.getIfAvailable();
         var cipher=new SecretCipher(env.getProperty("APP_MASTER_KEY"));
-        agentState=new EncryptedAgentStateStore(policy.data.resolve("agent-state"),cipher,new JsonStore(mapper));
-        ledger=new OutcomeLedger(policy.data,cipher,new JsonStore(mapper),archive,notifications,mapper);
+        agentState=new EncryptedAgentStateStore(policy.data.resolve("agent-state"),cipher,new JsonStore(mapper),db);
+        ledger=new OutcomeLedger(policy.data,cipher,new JsonStore(mapper),archive,notifications,mapper,db);
         var gate=new ModelGate(policy.modelConcurrency);
         verifier=new VerifierAgent(mapper,gate);
         var coordinator=new SubagentReview(mapper,gate);

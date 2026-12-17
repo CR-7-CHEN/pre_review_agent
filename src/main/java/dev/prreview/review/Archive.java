@@ -6,7 +6,10 @@ import dev.prreview.agent.SubagentReview;
 import dev.prreview.agent.Verification;
 import dev.prreview.finding.FindingFilter;
 import dev.prreview.platform.Platform;
+import dev.prreview.storage.DatabaseStore;
 import dev.prreview.storage.JsonStore;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.nio.file.*;
@@ -71,26 +74,51 @@ public class Archive {
     }
     private final JsonStore store;
     private final Path data;
+    private final DatabaseStore db;
     private RecordIndex index;
-    public Archive(Policy policy,ObjectMapper mapper){data=policy.data;store=new JsonStore(mapper);}
+    @Autowired
+    public Archive(Policy policy,ObjectMapper mapper,ObjectProvider<DatabaseStore> dbProvider){
+        this(policy,mapper,dbProvider.getIfAvailable());
+    }
+    public Archive(Policy policy,ObjectMapper mapper){this(policy,mapper,(DatabaseStore)null);}
+    public Archive(Policy policy,ObjectMapper mapper,DatabaseStore db){data=policy.data;store=new JsonStore(mapper);this.db=db;}
     private Path session(Pull p){
         if (p.gitlabOrigin()!=null)
             return data.resolve("sessions-gitlab-scoped").resolve(p.instanceId()).resolve(p.repository()).resolve(p.number()+".json");
         String root=p.platform()==Platform.GITLAB?"sessions-gitlab":"sessions";
         return data.resolve(root).resolve(p.repository()).resolve(p.number()+".json");
     }
-    public Session load(Pull p)throws IOException{return store.read(session(p),Session.class).orElseGet(Session::new);}
-    public void save(Pull p,Session s)throws IOException{store.write(session(p),s);}
-    public void expire(Pull p)throws IOException{Files.deleteIfExists(session(p));}
+    public Session load(Pull p)throws IOException{
+        if(db!=null) return db.loadSession(p).orElseGet(Session::new);
+        return store.read(session(p),Session.class).orElseGet(Session::new);
+    }
+    public void save(Pull p,Session s)throws IOException{
+        if(db!=null) { db.saveSession(p,s); return; }
+        store.write(session(p),s);
+    }
+    public void expire(Pull p)throws IOException{
+        if(db!=null) { db.deleteSession(p); return; }
+        Files.deleteIfExists(session(p));
+    }
     public synchronized void record(Record r)throws IOException {
+        if(db!=null) { db.upsertReview(r); return; }
         store.write(data.resolve("reviews").resolve(r.id()+".json"),r);
         if(index!=null)index.put(r);
     }
     public Optional<Record> record(String id)throws IOException{
         if(!id.matches("[0-9a-f-]{36}"))return Optional.empty();
+        if(db!=null) return db.findReview(id);
         return store.read(data.resolve("reviews").resolve(id+".json"),Record.class);
     }
+    public Optional<Verification> verification(String id, int itemIndex) throws IOException {
+        if(!id.matches("[0-9a-f-]{36}") || itemIndex < 0) return Optional.empty();
+        if(db!=null) return db.findVerification(id, itemIndex);
+        return record(id).map(Record::verifications)
+            .filter(list -> itemIndex < list.size())
+            .map(list -> list.get(itemIndex));
+    }
     public List<Record> list()throws IOException{
+        if(db!=null) return db.listReviews();
         Path folder=data.resolve("reviews");if(!Files.isDirectory(folder))return List.of();
         List<Record> all=new ArrayList<>();
         try(var stream=Files.newDirectoryStream(folder,"*.json")){for(Path p:stream)store.read(p,Record.class).ifPresent(all::add);}
@@ -111,17 +139,27 @@ public class Archive {
 
     synchronized Map<String,Object> page(int page, int size, String status, String keyword,
                                          boolean verifications, String reviewId) throws IOException {
+        if (db != null) {
+            return verifications
+                ? db.pageVerifications(page, size, status, keyword, reviewId)
+                : db.pageReviews(page, size, status, keyword);
+        }
         return index().page(page, size, status, keyword, verifications, reviewId);
     }
 
     public synchronized Map<String,FindingFilter.RuleStat> ruleStats() throws IOException {
+        if (db != null) return db.ruleStats();
         return index().ruleStats();
     }
 
     public synchronized void prune(int days) throws IOException {
+        Instant before = Instant.now().minus(Duration.ofDays(days));
+        if (db != null) {
+            db.pruneReviewsBefore(before.toEpochMilli());
+            return;
+        }
         Path folder = data.resolve("reviews");
         if (!Files.isDirectory(folder)) return;
-        Instant before = Instant.now().minus(Duration.ofDays(days));
         try (var stream = Files.newDirectoryStream(folder, "*.json")) {
             for (Path path : stream) {
                 if (Files.getLastModifiedTime(path).toInstant().isBefore(before)) {

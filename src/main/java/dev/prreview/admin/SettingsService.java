@@ -6,7 +6,9 @@ import dev.prreview.notify.SmtpSettings;
 import dev.prreview.notify.WebhookNotificationSettings;
 import dev.prreview.platform.Platform;
 import dev.prreview.review.Pull;
+import dev.prreview.storage.DatabaseStore;
 import dev.prreview.storage.JsonStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
@@ -22,6 +24,8 @@ public class SettingsService {
     private final Path file;
     private final SecretCipher cipher;
     private final JsonStore store;
+    private final ObjectMapper mapper;
+    private final DatabaseStore db;
     private final String envToken, envSecret, envGitlabUrl, envGitlabToken, envGitlabSecret;
     private Stored stored;
     private static final int MAX_REPOSITORIES=100;
@@ -29,25 +33,30 @@ public class SettingsService {
     private static final Pattern GITLAB_REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
 
     @Autowired
-    public SettingsService(Environment env,ObjectMapper mapper) {
+    public SettingsService(Environment env,ObjectMapper mapper,ObjectProvider<DatabaseStore> dbProvider) {
         this(Path.of(env.getProperty("APP_DATA_DIR","./data")),env.getProperty("APP_MASTER_KEY"),
-            new JsonStore(mapper),env.getProperty("GITHUB_TOKEN",""),env.getProperty("GITHUB_WEBHOOK_SECRET",""),
+            new JsonStore(mapper),mapper,dbProvider.getIfAvailable(),
+            env.getProperty("GITHUB_TOKEN",""),env.getProperty("GITHUB_WEBHOOK_SECRET",""),
             env.getProperty("GITLAB_URL",DEFAULT_GITLAB_URL),env.getProperty("GITLAB_TOKEN",""),env.getProperty("GITLAB_WEBHOOK_SECRET",""));
     }
     public SettingsService(Path directory,String key,JsonStore store) {
-        this(directory,key,store,"","",DEFAULT_GITLAB_URL,"","");
+        this(directory,key,store,null,null,"","",DEFAULT_GITLAB_URL,"","");
     }
     public SettingsService(Path directory,String key,JsonStore store,String envToken,String envSecret) {
-        this(directory,key,store,envToken,envSecret,DEFAULT_GITLAB_URL,"","");
+        this(directory,key,store,null,null,envToken,envSecret,DEFAULT_GITLAB_URL,"","");
     }
     public SettingsService(Path directory,String key,JsonStore store,String envToken,String envSecret,
                            String envGitlabUrl,String envGitlabToken,String envGitlabSecret) {
-        this.file=directory.resolve("settings.json"); this.store=store; this.cipher=new SecretCipher(key);
+        this(directory,key,store,null,null,envToken,envSecret,envGitlabUrl,envGitlabToken,envGitlabSecret);
+    }
+    public SettingsService(Path directory,String key,JsonStore store,ObjectMapper mapper,DatabaseStore db,
+                           String envToken,String envSecret,String envGitlabUrl,String envGitlabToken,String envGitlabSecret) {
+        this.file=directory.resolve("settings.json"); this.store=store; this.mapper=mapper; this.db=db; this.cipher=new SecretCipher(key);
         this.envToken=envToken==null?"":envToken.trim(); this.envSecret=blank(envSecret)?"":envSecret;
         this.envGitlabUrl=validGitlabUrl(envGitlabUrl);
         this.envGitlabToken=envGitlabToken==null?"":envGitlabToken.trim();
         this.envGitlabSecret=blank(envGitlabSecret)?"":envGitlabSecret;
-        try { this.stored=store.read(file,Stored.class).orElse(new Stored("","","","NONE","",null,List.of(),"","","","","")); }
+        try { this.stored=loadInitialStored(); }
         catch(IOException e) { throw new IllegalStateException("配置文件不可读取"); }
         cipher.decrypt(stored.apiKey,"model-key");
         cipher.decrypt(stored.githubToken,"github-token");
@@ -56,6 +65,14 @@ public class SettingsService {
         cipher.decrypt(stored.gitlabWebhookSecret,"gitlab-secret");
         if(stored.smtp!=null)cipher.decrypt(stored.smtp.password(),"smtp-password");
         if(stored.webhookNotification!=null)cipher.decrypt(stored.webhookNotification.secret(),"webhook-notify-secret");
+    }
+    private Stored loadInitialStored() throws IOException {
+        if(db!=null) {
+            var fromDb=db.loadSettings();
+            if(fromDb.isPresent()) return (mapper==null?new ObjectMapper():mapper).readValue(fromDb.get(),Stored.class);
+            return new Stored("","","","NONE","",null,List.of(),"","","","","");
+        }
+        return store.read(file,Stored.class).orElse(new Stored("","","","NONE","",null,List.of(),"","","","",""));
     }
     public synchronized ModelView modelView() {
         String key=cipher.decrypt(stored.apiKey,"model-key");
@@ -397,8 +414,15 @@ public class SettingsService {
         if(value.length()>254||!value.matches("[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+"))throw invalid(message);
     }
     private void persist(Stored next) {
-        try { store.write(file,next); stored=next; }
-        catch(IOException e) { throw new AdminException("STORAGE_ERROR","配置保存失败，请检查数据卷权限"); }
+        try {
+            if(db!=null) {
+                db.saveSettings((mapper==null?new ObjectMapper():mapper).writeValueAsString(next));
+            } else {
+                store.write(file,next);
+            }
+            stored=next;
+        }
+        catch(Exception e) { throw new AdminException("STORAGE_ERROR","配置保存失败，请检查存储连接或权限"); }
     }
     private static void validateToken(String token,String label) {
         if(token.length()>4096||token.chars().anyMatch(c->Character.isWhitespace(c)||Character.isISOControl(c)))
