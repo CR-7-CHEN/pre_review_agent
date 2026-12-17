@@ -77,7 +77,7 @@ export default function RecordTable({
               total: result.total,
               showTotal: (total) => '共 ' + total + ' 条',
               showSizeChanger: false,
-              hideOnSinglePage: true,
+              hideOnSinglePage: false,
               onChange: setPage,
             }}
             locale={{
