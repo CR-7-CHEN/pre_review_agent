@@ -57,6 +57,7 @@ public final class ReviewCli {
             Path source=Files.isDirectory(directory.resolve("snippets"))?directory.resolve("snippets"):Files.createDirectory(temporary.resolve("source"));
             ReviewTools tools=new ReviewTools(new SafeFiles(source,24000,50),info,selected.files(),selected.files(),all,24000);
             AtomicInteger calls=new AtomicInteger();
+            var deadline=java.time.Instant.now().plus(Duration.ofMinutes(8));
             SubagentReview.Result subResult;
             if(fixtureResponse!=null) {
                 subResult=new SubagentReview.Result(mapper.readValue(fixtureResponse.toFile(),Findings.class),List.of());
@@ -65,21 +66,32 @@ public final class ReviewCli {
                     ruleSnapshot,selected.files(),"v0#1",List.of(),12,Duration.ofMinutes(8),calls,new InMemoryAgentStateStore());
             }
             var filtered=new FindingFilter().filter(subResult.findings(),selected.files(),all,Set.of(),0,ruleSnapshot.ruleIds());
+            var metrics=subResult.metrics();
+            String failure=subResult.partialFailure();
+            Map<String,Object> output=new LinkedHashMap<>();
+            if(fixtureResponse==null) {
+                var verified=new VerifierAgent(mapper,ModelGate.unlimited()).verify(()->liveModel,tools,temporary,ruleSnapshot,
+                    subResult,filtered,12,deadline,calls,()->true);
+                verified.throwIfFatal();
+                filtered=verified.filtered();
+                metrics=verified.metrics();
+                output.put("verifications",verified.records());
+                if(!verified.failure().isEmpty())failure=failure.isEmpty()?verified.failure():failure+"；"+verified.failure();
+            }
             List<String> discarded=new ArrayList<>(filtered.discarded());
             discarded.addAll(subResult.discarded());
             var ruleStats=FindingFilter.mergeOutOfScope(filtered.ruleStats(),subResult.outOfScope(),ruleSnapshot.ruleIds());
             Map<String,String> skipped=new LinkedHashMap<>(selected.skipped());skipped.putAll(tools.skipped());
-            Map<String,Object> output=new LinkedHashMap<>();
             output.put("lineFindings",filtered.lines().stream().map(FindingFilter.AcceptedLine::finding).toList());
             output.put("prFindings",filtered.prFindings());
             output.put("discarded",List.copyOf(discarded));
             output.put("skipped",skipped);
             output.put("modelCalls",calls.get());
             output.put("mode",fixtureResponse!=null?"fixture":"live");
-            output.put("status",subResult.isPartial()?"PARTIAL":"SUCCESS");
-            if(subResult.isPartial())output.put("partialFailure",subResult.partialFailure());
+            output.put("status",failure.isEmpty()?"SUCCESS":"PARTIAL");
+            if(!failure.isEmpty())output.put("partialFailure",failure);
             output.put("ruleStats",ruleStats);
-            output.put("subagents",subResult.metrics());
+            output.put("subagents",metrics);
             return output;
         } finally {
             try(var paths=Files.walk(temporary)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}

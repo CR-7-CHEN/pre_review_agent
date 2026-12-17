@@ -19,7 +19,7 @@ class DynamicRuleExecutionTest {
         var modelCalls=new AtomicInteger();
         var platform=new ReviewServiceTest.FakePlatform();
         var policy=policy();var mapper=new ObjectMapper();var archive=new Archive(policy,mapper);
-        var service=new ReviewService(policy,platform,settings(),new NotificationService((n,s,t)->{}),archive,
+        var service=new FixtureReviewService(policy,platform,settings(),new NotificationService((n,s,t)->{}),archive,
             (pull,base)->source(),(model,tools,session,previous,timeout,calls)->{
                 modelCalls.incrementAndGet();
                 replaceRules("R8","新规则内容");
@@ -37,7 +37,7 @@ class DynamicRuleExecutionTest {
     @Test void noRulesRecordsFailureWithoutCallingModelOrAdvancingHead()throws Exception {
         var platform=new ReviewServiceTest.FakePlatform();var policy=policy();var mapper=new ObjectMapper();
         var archive=new Archive(policy,mapper);var calls=new AtomicInteger();var messages=new ArrayList<String>();
-        var service=new ReviewService(policy,platform,settings(),new NotificationService((n,s,t)->messages.add(t)),archive,
+        var service=new FixtureReviewService(policy,platform,settings(),new NotificationService((n,s,t)->messages.add(t)),archive,
             (pull,base)->source(),(model,tools,session,previous,timeout,count)->{calls.incrementAndGet();return new Findings(List.of(),List.of());});
         deleteRules();
         service.review(platform.pull,()->true);
@@ -51,7 +51,7 @@ class DynamicRuleExecutionTest {
         var archive=new Archive(policy,mapper);
         var settings=settings();
         when(settings.modelSnapshot()).thenThrow(new AdminException("MODEL_NOT_CONFIGURED","尚未配置模型"));
-        var service=new ReviewService(policy,platform,settings,new NotificationService((n,s,t)->{}),archive,
+        var service=new FixtureReviewService(policy,platform,settings,new NotificationService((n,s,t)->{}),archive,
             (pull,base)->source(),(model,tools,session,previous,timeout,count)->new Findings(List.of(),List.of()));
         deleteRules();
         service.review(platform.pull,()->true);
@@ -64,7 +64,7 @@ class DynamicRuleExecutionTest {
     @Test void redeliveryOfReviewedHeadKeepsItsSummaryAfterRulesAreDeleted()throws Exception {
         var platform=new ReviewServiceTest.FakePlatform();var policy=policy();
         var archive=new Archive(policy,new ObjectMapper());
-        var service=new ReviewService(policy,platform,settings(),new NotificationService((n,s,t)->{}),archive,
+        var service=new FixtureReviewService(policy,platform,settings(),new NotificationService((n,s,t)->{}),archive,
             (pull,base)->source(),(model,tools,session,previous,timeout,count)->new Findings(List.of(),List.of()));
         service.review(platform.pull,()->true);
         String completed=platform.summary;

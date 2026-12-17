@@ -288,7 +288,7 @@ class WebhookNotificationTest {
             List.of(new PrFinding("P2", "R5", List.of("App.java"), "缺少测试", "补充单元测试"))
         );
 
-        var reviewService = new ReviewService(policy, platform, settings, notifications, archive, rules, sources,
+        var reviewService = new FixtureReviewService(policy, platform, settings, notifications, archive, rules, sources,
             (snapshot, model, tools, session, previous, timeout, calls) -> engine.review(model, tools, session, previous, timeout, calls));
         reviewService.review(pull, () -> true);
 

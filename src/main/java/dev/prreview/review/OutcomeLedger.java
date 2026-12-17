@@ -79,7 +79,7 @@ public final class OutcomeLedger {
                     record.startedAt(),record.durationMs(),record.modelCalls(),record.findingCount(),
                     (record.failure().isEmpty()?"":record.failure()+"；")+"通知未送达："+String.join("；",errors),
                     record.findings(),record.discarded(),record.ruleStats(),record.subagents(),record.platform(),record.gitlabOrigin(),
-                    record.sourceBranch(),record.targetBranch()));
+                    record.sourceBranch(),record.targetBranch(),record.verifications()));
             }
         }
         Files.deleteIfExists(folder.resolve(record.id()+".json"));

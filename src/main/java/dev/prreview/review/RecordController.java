@@ -1,5 +1,6 @@
 package dev.prreview.review;
 
+import dev.prreview.agent.Verification;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,26 +17,44 @@ public class RecordController {
         return queue.healthy()?ResponseEntity.ok(Map.of("status","ok")):ResponseEntity.status(503).body(Map.of("status","unavailable"));
     }
     private static final int MAX_PAGE_SIZE=50;
-    @GetMapping("/api/admin/reviews") public Map<String,Object> list(@RequestParam(defaultValue="1") int page,
-                                                                    @RequestParam(defaultValue="10") int size)throws IOException{
-        if(page<1||size<1||size>MAX_PAGE_SIZE)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        List<Archive.Record> all=archive.list();
-        long from=(long)(page-1)*size;
-        List<Map<String,Object>> items=from>=all.size()?List.of():all.subList((int)from,(int)Math.min(all.size(),from+size)).stream()
-            .map(r->{
-                Map<String,Object> item=new LinkedHashMap<>();
-                item.put("id",r.id());item.put("repository",r.repository());item.put("number",r.number());item.put("head",r.head());
-                item.put("platform",r.platform());
-                if(r.gitlabOrigin()!=null)item.put("gitlabOrigin",r.gitlabOrigin());
-                if(r.sourceBranch()!=null)item.put("sourceBranch",r.sourceBranch());
-                if(r.targetBranch()!=null)item.put("targetBranch",r.targetBranch());
-                item.put("status",r.status());item.put("startedAt",r.startedAt());item.put("durationMs",r.durationMs());
-                item.put("modelCalls",r.modelCalls());item.put("findingCount",r.findingCount());item.put("failure",r.failure());
-                return item;
-            }).toList();
-        return Map.of("items",items,"total",all.size(),"page",page,"size",size);
+    private static void validatePage(int page, int size) {
+        if (page < 1 || size < 1 || size > MAX_PAGE_SIZE) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
     }
-    @GetMapping("/api/admin/reviews/{id}") public ResponseEntity<Archive.Record> detail(@PathVariable String id)throws IOException{
-        return ResponseEntity.of(archive.record(id));
+
+    public Map<String,Object> list(int page, int size) throws IOException {
+        return list(page, size, "ALL", "");
+    }
+
+    @GetMapping("/api/admin/reviews")
+    public Map<String,Object> list(@RequestParam(defaultValue="1") int page,
+                                   @RequestParam(defaultValue="10") int size,
+                                   @RequestParam(defaultValue="ALL") String status,
+                                   @RequestParam(defaultValue="") String keyword) throws IOException {
+        validatePage(page, size);
+        return archive.page(page, size, status, keyword, false, null);
+    }
+
+    @GetMapping("/api/admin/verifications")
+    public Map<String,Object> verifications(@RequestParam(defaultValue="1") int page,
+                                            @RequestParam(defaultValue="10") int size,
+                                            @RequestParam(defaultValue="ALL") String status,
+                                            @RequestParam(defaultValue="") String keyword,
+                                            @RequestParam(required=false) String reviewId) throws IOException {
+        validatePage(page, size);
+        return archive.page(page, size, status, keyword, true, reviewId);
+    }
+
+    @GetMapping("/api/admin/reviews/{id}")
+    public ResponseEntity<Archive.Record> detail(@PathVariable String id) throws IOException {
+        return ResponseEntity.of(archive.record(id).map(r -> new Archive.Record(r.id(), r.repository(),
+            r.number(), r.head(), r.status(), r.startedAt(), r.durationMs(), r.modelCalls(), r.findingCount(),
+            r.failure(), r.findings(), r.discarded(), r.ruleStats(), r.subagents(), r.platform(),
+            r.gitlabOrigin(), r.sourceBranch(), r.targetBranch())));
+    }
+
+    @GetMapping("/api/admin/reviews/{id}/verifications/{index}")
+    public ResponseEntity<Verification> verification(@PathVariable String id, @PathVariable int index) throws IOException {
+        return ResponseEntity.of(archive.record(id).map(Archive.Record::verifications)
+            .filter(list -> index >= 0 && index < list.size()).map(list -> list.get(index)));
     }
 }

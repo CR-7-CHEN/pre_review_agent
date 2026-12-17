@@ -37,6 +37,15 @@ class ReviewCliTest {
                     : text.contains("[R5]")
                         ? "{\"lineFindings\":[],\"prFindings\":[{\"severity\":\"P1\",\"rule\":\"R5\",\"files\":[\"src/App.java\"],\"reason\":\"缺少单测\",\"suggestion\":\"补充测试\"}]}"
                         : "{\"lineFindings\":[],\"prFindings\":[]}";
+                if (text.contains("独立复审") && text.contains("\"rule\":\"R5\"") && msgs.get(msgs.size()-1).getRole() == MsgRole.USER) {
+                    var tool = ToolUseBlock.builder().id("check-tests").name("grep")
+                        .input(Map.of("pattern","badTx", "glob","**"))
+                        .content("{\"pattern\":\"badTx\",\"glob\":\"**\"}").build();
+                    return Flux.just(ChatResponse.builder().id("search").content(List.<ContentBlock>of(tool)).build());
+                }
+                if (text.contains("独立复审")) json = """
+                    {"ruleCheck":"PASS","factCheck":"PASS","suggestionCheck":"PASS","proof":"void badTx() {}","reason":"证据匹配"}
+                    """;
                 return Flux.just(ChatResponse.builder().id("cli").content(List.<ContentBlock>of(TextBlock.builder().text(json).build())).build());
             }
         };
@@ -45,7 +54,7 @@ class ReviewCliTest {
         assertThat(output.get("mode")).isEqualTo("live");
         assertThat(output.get("status")).isEqualTo("SUCCESS");
         assertThat(output).doesNotContainKey("partialFailure");
-        assertThat(output.get("modelCalls")).isEqualTo(4);
+        assertThat(output.get("modelCalls")).isEqualTo(7);
         @SuppressWarnings("unchecked")
         var lineFindings = (List<LineFinding>) output.get("lineFindings");
         assertThat(lineFindings).extracting(LineFinding::rule).containsExactly("REPO:tx");
@@ -54,12 +63,46 @@ class ReviewCliTest {
         assertThat(prFindings).extracting(PrFinding::rule).containsExactly("R5");
         @SuppressWarnings("unchecked")
         var subagents = (List<SubagentReview.SubagentMetric>) output.get("subagents");
-        assertThat(subagents).extracting(SubagentReview.SubagentMetric::name).containsExactly("security", "testing", "style", "team");
+        assertThat(subagents).extracting(SubagentReview.SubagentMetric::name).containsExactly("security", "testing", "style", "team", "verifier");
         assertThat(subagents).allSatisfy(m -> assertThat(m.skipped()).isFalse());
         @SuppressWarnings("unchecked")
         var ruleStats = (Map<String, FindingFilter.RuleStat>) output.get("ruleStats");
         assertThat(ruleStats.get("REPO:tx")).isEqualTo(new FindingFilter.RuleStat(1, 0));
         assertThat(ruleStats.get("R5")).isEqualTo(new FindingFilter.RuleStat(1, 0));
+    }
+
+    @Test void trueQuoteCannotPublishFalseClaimAndVerifierSeesFreshRuleAndDiff() throws Exception {
+        Files.writeString(dir.resolve("pr.json"), "{}");
+        var change = new ChangedFile("Timeout.java", "added", "@@ -0,0 +1 @@\n+int timeoutSeconds = 30;\n", 1, 0);
+        Files.writeString(dir.resolve("files.json"), mapper.writeValueAsString(List.of(change)));
+        Path rules = Files.createDirectories(dir.resolve(".pr-review/rules"));
+        Files.writeString(rules.resolve("timeout.md"), "判为问题：仅超时时间为零\n不判为问题：正数\n默认严重度：P1");
+        Model fixture = new Model() {
+            public String getModelName() { return "local"; }
+            public Flux<ChatResponse> stream(List<Msg> msgs, List<ToolSchema> schema, GenerateOptions opts) {
+                String text = String.join("\n", msgs.stream().map(Msg::getTextContent).filter(Objects::nonNull).toList());
+                String json = "{\"lineFindings\":[],\"prFindings\":[]}";
+                if (text.contains("独立复审")) {
+                    assertThat(text).contains("仅超时时间为零", "+int timeoutSeconds = 30;")
+                        .doesNotContain("上轮已发布位置", "初审私有数据");
+                    json = """
+                        {"ruleCheck":"FAIL","factCheck":"FAIL","suggestionCheck":"FAIL","reason":"实际值为正数"}
+                        """;
+                } else if (text.contains("[REPO:timeout]")) {
+                    json = """
+                        {"lineFindings":[{"path":"Timeout.java","line":1,"severity":"P1","rule":"REPO:timeout",
+                        "evidence":"int timeoutSeconds = 30;","suggestion":"超时为零，应改为正数","internal":"初审私有数据"}],
+                        "prFindings":[{"files":["Timeout.java"],"severity":"P1","rule":"REPO:timeout","reason":"超时为零","suggestion":"改为正数"}]}
+                        """;
+                }
+                return Flux.just(ChatResponse.builder().id("mock").content(List.<ContentBlock>of(TextBlock.builder().text(json).build())).build());
+            }
+        };
+        var result = ReviewCli.execute(dir, null, fixture);
+        assertThat((List<?>)result.get("lineFindings")).isEmpty();
+        assertThat((List<?>)result.get("prFindings")).isEmpty();
+        assertThat(result.get("verifications").toString()).contains("REJECTED", "实际值为正数");
+        assertThat(result.get("modelCalls")).isEqualTo(6);
     }
 
     @Test void fixtureModeRemainsCompatibleAndIncludesStatsFields() throws Exception {

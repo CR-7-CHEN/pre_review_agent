@@ -37,7 +37,7 @@ public final class FindingFilter {
         Map<String,int[]> counts=new LinkedHashMap<>();
         Map<String,NavigableMap<Integer,String>> allowed=new HashMap<>();
         Map<String,ChangedFile> currentFiles=new HashMap<>();
-        Map<String,Set<Integer>> currentRightLines=new HashMap<>();
+        Map<String,Set<Integer>> reviewAdded=new HashMap<>(),currentAdded=new HashMap<>();
         Set<String> fullPaths=new HashSet<>();
         Set<String> seen=new HashSet<>(publishedKeys);
         for(ChangedFile f:fullDiff) if(SafeFiles.validPath(f.path())) {
@@ -48,8 +48,10 @@ public final class FindingFilter {
                 recordStat(counts,"R2",true);
             }
         }
-        for(ChangedFile f:reviewDiff) if(SafeFiles.validPath(f.path()) && !SafeFiles.sensitive(f.path()) && !SafeFiles.excluded(f.path()))
+        for(ChangedFile f:reviewDiff) if(SafeFiles.validPath(f.path()) && !SafeFiles.sensitive(f.path()) && !SafeFiles.excluded(f.path())) {
             allowed.put(f.path(),DiffLines.right(f.patch()));
+            reviewAdded.put(f.path(),DiffLines.added(f.patch()).keySet());
+        }
         if(input==null || input.lineFindings()==null || input.prFindings()==null) {
             discarded.add("模型输出结构无效");
             return new FilterResult(List.of(),prs,discarded,toRuleStats(counts));
@@ -58,12 +60,13 @@ public final class FindingFilter {
         for(LineFinding f:input.lineFindings()) {
             String ruleId=f==null?null:f.rule();
             if(!valid(f,activeRules)) { discarded.add("行级意见格式或规则无效"); if(ruleId!=null && activeRules.contains(ruleId)) recordStat(counts,ruleId,false); continue; }
-            if(!scrub(f.path(),secrets).equals(f.path())) { discarded.add("行级定位含敏感信息"); recordStat(counts,ruleId,false); continue; }
+            if(!Credentials.redact(scrub(f.path(),secrets)).equals(f.path())) { discarded.add("行级定位含敏感信息"); recordStat(counts,ruleId,false); continue; }
             NavigableMap<Integer,String> code=allowed.get(f.path());
             if(code==null || !code.containsKey(f.line())) { discarded.add("行级意见不在本次 Diff 内"); recordStat(counts,ruleId,false); continue; }
             ChangedFile current=currentFiles.get(f.path());
-            if(current==null || !currentRightLines.computeIfAbsent(f.path(),p->DiffLines.right(current.patch()).keySet()).contains(f.line())) {
-                discarded.add("位置不在当前 PR 可评论的 Diff 内"); recordStat(counts,ruleId,false); continue;
+            if(current==null || !reviewAdded.get(f.path()).contains(f.line()) ||
+                    !currentAdded.computeIfAbsent(f.path(),p->DiffLines.added(current.patch()).keySet()).contains(f.line())) {
+                discarded.add("位置不是本次评审和当前 PR 的新增行"); recordStat(counts,ruleId,false); continue;
             }
             String near=String.join("\n",code.subMap(Math.max(1,f.line()-3),true,f.line()+3,true).values());
             if(!near.contains(f.evidence().strip())) { discarded.add("行级意见证据不匹配"); recordStat(counts,ruleId,false); continue; }
@@ -78,7 +81,7 @@ public final class FindingFilter {
         Set<String> prSeen=new HashSet<>();
         for(PrFinding f:input.prFindings()) {
             String ruleId=f==null?null:f.rule();
-            if(!valid(f,activeRules) || !fullPaths.containsAll(f.files()) || f.files().stream().anyMatch(p->!p.equals(scrub(p,secrets)))) {
+            if(!valid(f,activeRules) || !fullPaths.containsAll(f.files()) || f.files().stream().anyMatch(p->!p.equals(Credentials.redact(scrub(p,secrets))))) {
                 discarded.add("PR 级意见规则、文件或格式无效");
                 if(ruleId!=null && activeRules.contains(ruleId)) recordStat(counts,ruleId,false);
                 continue;
@@ -136,6 +139,11 @@ public final class FindingFilter {
         if(value==null || value.isEmpty()) return "";
         if(value.length()<=4) return "*".repeat(value.length());
         return value.substring(0,2)+"*".repeat(value.length()-4)+value.substring(value.length()-2);
+    }
+
+    public static java.util.function.UnaryOperator<String> redactor(Findings input) {
+        List<String> secrets=sensitiveFragments(input);
+        return value->value==null?null:Credentials.redact(scrub(value,secrets));
     }
 
     private static List<String> sensitiveFragments(Findings input) {

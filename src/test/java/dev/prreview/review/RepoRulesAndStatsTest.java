@@ -77,7 +77,7 @@ class RepoRulesAndStatsTest {
         when(settings.notificationSnapshot()).thenReturn(new NotificationSettings(NotificationSettings.Method.NONE, "", null));
 
         var seenPrompt = new AtomicReference<String>();
-        var service = new ReviewService(policy, platform, settings, new NotificationService((n, s, t) -> {}),
+        var service = new FixtureReviewService(policy, platform, settings, new NotificationService((n, s, t) -> {}),
             archive, workspace,
             (pull, base) -> new RepoCheckout(Files.createTempDirectory(dir, "checkout-"), Git.open(repoDir.toFile())),
             (snapshot, model, tools, session, previous, timeout, calls) -> {

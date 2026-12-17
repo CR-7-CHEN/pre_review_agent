@@ -15,6 +15,7 @@ import Rules from './Rules.jsx';
 import './style.css';
 
 const Reviews = lazy(() => import('./Reviews.jsx'));
+const Verifications = lazy(() => import('./Verifications.jsx'));
 
 const THEME_STORAGE_KEY = 'pr-review-theme';
 
@@ -227,6 +228,7 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
 
   const navItems = [
     { key: 'reviews', label: '评审记录' },
+    { key: 'verifications', label: '复查记录' },
     { key: 'rules', label: '评审规则', dot: rulesDirty ? 'warning' : null },
     { key: 'settings', label: '系统配置', dot: needsSetup ? 'accent' : null },
   ];
@@ -353,6 +355,12 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
             <Reviews api={api} />
           </Suspense>
         </div>
+
+        {nav === 'verifications' && (
+          <Suspense fallback={<div className="load">正在加载复查记录…</div>}>
+            <Verifications api={api} />
+          </Suspense>
+        )}
 
         <div hidden={nav !== 'rules'}>
           <Rules

@@ -27,12 +27,17 @@ public final class DiffSelection {
         return new Selection(List.copyOf(selected),Collections.unmodifiableMap(skipped));
     }
 
+    public static boolean isTest(String path) {
+        String p=path.toLowerCase(Locale.ROOT);
+        String base=p.substring(p.lastIndexOf('/')+1);
+        return p.matches(".*(^|/)(tests?|__tests__|specs?)(/|$).*") ||
+                base.matches(".*(test|tests|spec)(\\.[^.]+)?$") || base.startsWith("test_") || base.contains(".test.") || base.contains(".spec.");
+    }
+
     private static int rank(String path) {
         String p=path.toLowerCase(Locale.ROOT);
         String base=p.substring(p.lastIndexOf('/')+1);
-        boolean test=p.matches(".*(^|/)(tests?|__tests__|specs?)(/|$).*") ||
-                base.matches(".*(test|tests|spec)(\\.[^.]+)?$") || base.startsWith("test_") || base.contains(".test.") || base.contains(".spec.");
-        if(!test && p.matches(".*\\.(java|kt|kts|js|jsx|ts|tsx|py|go|rs|c|cc|cpp|h|hpp|cs|swift|m|mm|rb|php|vue|svelte|scala|sh|sql)$")) return 0;
+        if(!isTest(path) && p.matches(".*\\.(java|kt|kts|js|jsx|ts|tsx|py|go|rs|c|cc|cpp|h|hpp|cs|swift|m|mm|rb|php|vue|svelte|scala|sh|sql)$")) return 0;
         if(p.matches(".*\\.(json|ya?ml|toml|xml|ini|properties|conf|config)$") || base.equals("dockerfile") || base.equals("makefile")) return 1;
         return 2;
     }

@@ -38,8 +38,13 @@ public final class SubagentReview {
         }
         public List<SubagentMetric> metrics() { return metrics; }
     }
-    public record Result(Findings findings, List<SubagentMetric> metrics, List<String> discarded, Map<String, Integer> outOfScope, String partialFailure) {
+    public record Result(Findings findings, List<SubagentMetric> metrics, List<String> discarded, Map<String, Integer> outOfScope, String partialFailure,
+                         Map<String, String> ruleAgents) {
+        public Result(Findings findings, List<SubagentMetric> metrics, List<String> discarded, Map<String,Integer> outOfScope, String partialFailure) {
+            this(findings, metrics, discarded, outOfScope, partialFailure, Map.of());
+        }
         public Result {
+            ruleAgents = Map.copyOf(ruleAgents);
             discarded = discarded == null ? List.of() : List.copyOf(discarded);
             outOfScope = outOfScope == null ? Map.of() : Map.copyOf(outOfScope);
             partialFailure = partialFailure == null ? "" : partialFailure;
@@ -215,6 +220,7 @@ public final class SubagentReview {
             List<SubagentMetric> metrics = new ArrayList<>();
             List<String> discarded = new ArrayList<>();
             Map<String, Integer> outOfScope = new LinkedHashMap<>();
+            Map<String,String> ruleAgents = new LinkedHashMap<>();
             List<String> failedParts = new ArrayList<>();
             Throwable firstCause = null;
             for (Plan plan : plans) {
@@ -223,6 +229,8 @@ public final class SubagentReview {
                     metrics.add(new SubagentMetric(name, true, plan.skipReason(), 0L, 0, 0));
                 } else if (completed.containsKey(name)) {
                     TaskOutcome outcome = completed.get(name);
+                    plan.globalRules().forEach(rule -> ruleAgents.put(rule.id(), name));
+                    plan.repoRules().forEach(rule -> ruleAgents.put(rule.id(), name));
                     allLines.addAll(outcome.findings().lineFindings());
                     allPrs.addAll(outcome.findings().prFindings());
                     metrics.add(outcome.metric());
@@ -246,7 +254,7 @@ public final class SubagentReview {
                 throw new Failed("子智能体评审失败：" + String.join("；", failedParts), metrics, firstCause);
             }
             String partialFailure = failedParts.isEmpty() ? "" : "部分子智能体未完成：" + String.join("；", failedParts);
-            return new Result(new Findings(List.copyOf(allLines), List.copyOf(allPrs)), List.copyOf(metrics), discarded, outOfScope, partialFailure);
+            return new Result(new Findings(List.copyOf(allLines), List.copyOf(allPrs)), List.copyOf(metrics), discarded, outOfScope, partialFailure, ruleAgents);
         } finally {
             pool.shutdownNow();
         }
@@ -256,7 +264,7 @@ public final class SubagentReview {
     static final String INTERRUPTED_REASON = "评审被取消或服务停止，已中断";
 
     /** 全局性配置或鉴权失败会影响全部子智能体，直接快速失败并取消其余任务；按错误类别判断，不看原因文案。 */
-    private static boolean isFatal(Throwable error) {
+    static boolean isFatal(Throwable error) {
         for (Throwable t = error; t != null; t = t.getCause() == t ? null : t.getCause()) {
             if (t instanceof ModelReview.ModelFailure f) return f.global();
         }
@@ -327,7 +335,7 @@ public final class SubagentReview {
         return new Failed(message.toString(), metrics, new TimeoutException("子智能体评审超时"));
     }
     private static final Map<String, String> LABELS = Map.of(
-        "security", "安全", "testing", "测试覆盖", "style", "风格与聚焦", "team", "仓库专属规则");
+        "security", "安全", "testing", "测试覆盖", "style", "风格与聚焦", "team", "仓库专属规则", "verifier", "独立复审");
 
     public static String label(String name) { return LABELS.getOrDefault(name, name); }
 

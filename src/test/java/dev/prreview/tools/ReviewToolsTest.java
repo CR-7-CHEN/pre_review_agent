@@ -1,16 +1,82 @@
 package dev.prreview.tools;
 
 import dev.prreview.finding.ChangedFile;
+import dev.prreview.finding.FindingFilter;
+import dev.prreview.finding.Findings;
+import dev.prreview.finding.LineFinding;
 import dev.prreview.workspace.SafeFiles;
 import io.agentscope.core.tool.Tool;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
 class ReviewToolsTest {
     @TempDir Path root;
+    @Test void verifierRedactsBeforeSlicingLinesAndLimitingToolOutput() throws Exception {
+        var block = String.join("\n","-----BEGIN "+"PRIVATE KEY-----","opaque-fixture-line",
+            "-----END "+"PRIVATE KEY-----","visible();");
+        Files.writeString(root.resolve("sample.txt"),block);
+        var tools=new ReviewTools(new SafeFiles(root,64,10),Map.of(),List.of(),List.of(),200)
+            .forVerification(FindingFilter.redactor(new Findings(List.of(),List.of())));
+        assertThat(tools.readFile("sample.txt",2,2).text()).doesNotContain("opaque-fixture");
+        assertThat(tools.grep("opaque","**").text()).doesNotContain("opaque-fixture");
+        assertThat(tools.readFile("sample.txt",4,4).text()).contains("4: visible();");
+        String value="ghp_"+"D".repeat(32);
+        Files.writeString(root.resolve("limited.txt"),"x".repeat(46)+" "+value);
+        assertThat(tools.readFile("limited.txt",1,1).text()).doesNotContain("ghp_DDDD");
+    }
+
+    @Test void testHitsRequireReadingTheActualLinesWithinTheSameAttempt() throws Exception {
+        Files.createDirectories(root.resolve("src/test"));
+        Files.writeString(root.resolve("src/test/PaymentSpec.java"),"class PaymentSpec {\n  void pays() { applyDiscount(); }\n}");
+        String proof="return applyDiscount();";
+        var raw=new ReviewTools(new SafeFiles(root,1024,10),Map.of(),List.of(),List.of(),1024);
+        var tools=raw.forVerification(dev.prreview.finding.Credentials::redact);
+        tools.grep("applyDiscount","**");
+        assertThat(tools.checkedCoverage(proof)).isFalse();
+        tools.readFile("src/test/PaymentSpec.java",1,1);
+        assertThat(tools.checkedCoverage(proof)).isFalse();
+        tools.readFile("src/test/PaymentSpec.java",1,3);
+        assertThat(tools.checkedCoverage(proof)).isTrue();
+        var next=raw.forVerification(dev.prreview.finding.Credentials::redact);
+        assertThat(next.checkedCoverage(proof)).isFalse();
+        next.grep("someOtherSymbol","**");
+        assertThat(next.checkedCoverage(proof)).isFalse();
+    }
+
+    @Test void truncatedSearchCannotBeReplacedByUnrelatedFinishedSearch() throws Exception {
+        Files.writeString(root.resolve("DiscountTest.java"),"applyDiscount();\napplyDiscount();");
+        var tools=new ReviewTools(new SafeFiles(root,1024,1),Map.of(),List.of(),List.of(),1024)
+            .forVerification(dev.prreview.finding.Credentials::redact);
+        assertThat(tools.grep("applyDiscount","**").truncated()).isTrue();
+        tools.grep("unrelated","**");
+        tools.readFile("DiscountTest.java",1,2);
+        assertThat(tools.checkedCoverage("applyDiscount();")).isFalse();
+    }
+
+    @Test void allVerificationToolsRedactBothRecognizedAndReportedSecrets() throws Exception {
+        String known="ghp_"+"B".repeat(30), reported="opaque-"+UUID.randomUUID();
+        String text="String value = \""+reported+"\"; // "+known;
+        Files.writeString(root.resolve("a.java"),text);
+        var delta=new ChangedFile("a.java","modified","@@ -0,0 +1 @@\n+"+text,1,0);
+        var all=new ChangedFile("a.java","modified","@@ -1 +1 @@\n-"+known+"\n+"+text,1,1);
+        var raw=new ReviewTools(new SafeFiles(root,1024,10),Map.of("description",known),
+            List.of(delta),List.of(all,file(known+".java",1)),1024);
+        var findings=new Findings(List.of(new LineFinding("a.java",1,"P0","R2",reported,"移除凭据")),List.of());
+        var tools=raw.forVerification(FindingFilter.redactor(findings));
+        assertThat(tools.getPrInfo().toString()).doesNotContain(known);
+        assertThat(tools.listChangedFiles().toString()).doesNotContain(known);
+        var result=tools.getDiff(List.of("a.java",known+".java"));
+        assertThat(result.toString()).doesNotContain(known,reported);
+        assertThat(result.files().get(0).fullPrDiff().text()).contains("***");
+        assertThat(tools.readFile("a.java",1,1).text()).contains("***").doesNotContain(known,reported);
+        assertThat(tools.grep("String","**").text()).contains("***").doesNotContain(known,reported);
+        assertThat(raw.readFile("a.java",1,1).text()).contains(known,reported);
+    }
+
     private static ChangedFile file(String path,int size) {
         return new ChangedFile(path,"added","@@ -0,0 +1 @@\n+"+"x".repeat(size),1,0);
     }

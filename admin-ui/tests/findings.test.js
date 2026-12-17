@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   branchFlow,
+  recordPath,
   location,
   prLabel,
   ruleLabel,
@@ -9,6 +10,21 @@ import {
   sortFindings,
   subagentLine,
 } from '../src/findings.js';
+
+test('评审与复查分页传递筛选条件，复查可以限定到单次评审', () => {
+  const url = (kind, params) => new URL(recordPath(kind, params), 'http://localhost');
+  const filters = { page: 3, size: 10, status: 'PARTIAL', keyword: ' fix/+ #7 ' };
+  const reviews = url('reviews', filters);
+  assert.equal(reviews.pathname, '/api/admin/reviews');
+  assert.deepEqual(Object.fromEntries(reviews.searchParams), {
+    page: '3', size: '10', status: 'PARTIAL', keyword: 'fix/+ #7',
+  });
+  const checks = url('verifications', { ...filters, status: 'REJECTED', reviewId: 'a-1' });
+  assert.equal(checks.pathname, '/api/admin/verifications');
+  assert.equal(checks.searchParams.get('reviewId'), 'a-1');
+  assert.equal(checks.searchParams.get('status'), 'REJECTED');
+  assert.equal(checks.searchParams.get('page'), '3');
+});
 
 const line = (severity, path, n, rule = 'R1') => ({ severity, rule, path, line: n, problem: 'p' });
 const pr = (severity, files, rule = 'R5') => ({ severity, rule, files, problem: 'p' });

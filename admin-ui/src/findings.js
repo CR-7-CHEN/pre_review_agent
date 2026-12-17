@@ -49,9 +49,14 @@ const SUBAGENT_NAMES = {
   testing: '测试覆盖（R5）',
   style: '风格与聚焦',
   team: '仓库专属规则',
+  system: '敏感文件检查',
+  verifier: '独立复审',
 };
+export function agentLabel(name) {
+  return SUBAGENT_NAMES[name] || name || '—';
+}
 export function subagentLine(s) {
-  const name = SUBAGENT_NAMES[s.name] || s.name;
+  const name = agentLabel(s.name);
   const status = s.status || (s.skipped ? 'SKIPPED' : 'SUCCESS');
   const stats = s.modelCalls + ' 次调用 · ' + (s.durationMs / 1000).toFixed(1) + ' 秒';
   if (status === 'SKIPPED')
@@ -67,4 +72,22 @@ export function severityCounts(findings) {
     severity,
     count: findings.filter((f) => f.severity === severity).length,
   })).filter((c) => c.count > 0);
+}
+
+export function formatReviewTime(value) {
+  const date = new Date(value);
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const [month, day, hour, minute] = [
+    date.getMonth() + 1,
+    date.getDate(),
+    date.getHours(),
+    date.getMinutes(),
+  ].map((part) => String(part).padStart(2, '0'));
+  return `${year}-${month}-${day} ${hour}:${minute}`;
+}
+
+export function recordPath(kind, { page, size, status, keyword, reviewId }) {
+  const params = new URLSearchParams({ page, size, status, keyword: keyword.trim() });
+  if (reviewId) params.set('reviewId', reviewId);
+  return '/api/admin/' + kind + '?' + params;
 }

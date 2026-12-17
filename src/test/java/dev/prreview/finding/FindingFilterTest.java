@@ -82,6 +82,9 @@ class FindingFilterTest {
         assertThat(filter.filter(input,List.of(delta),List.of(full),Set.of(),0).lines()).isEmpty();
         assertThat(filter.filter(input,List.of(delta),List.of(),Set.of(),0).lines()).isEmpty();
         assertThat(filter.filter(input,List.of(delta),List.of(delta),Set.of(),0).lines()).hasSize(1);
+        var context=new ChangedFile("src/A.java","modified","@@ -10 +10,2 @@\n restored original\n+new change",1,0);
+        assertThat(filter.filter(input,List.of(context),List.of(delta),Set.of(),0).lines()).isEmpty();
+        assertThat(filter.filter(input,List.of(delta),List.of(context),Set.of(),0).lines()).isEmpty();
     }
 
     @Test void cannotRebroadcastSecretThroughAnotherRuleAndIgnoresDeletedSensitiveFile() {

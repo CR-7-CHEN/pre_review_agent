@@ -1,6 +1,11 @@
 package dev.prreview.review;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.prreview.agent.Verification;
+import dev.prreview.agent.Verification.*;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.env.MockEnvironment;
@@ -24,6 +29,64 @@ class RecordPagingTest {
     }
     @SuppressWarnings("unchecked")
     static List<Map<String,Object>> items(Map<String,Object> page){return (List<Map<String,Object>>)page.get("items");}
+    @Test void serverFiltersBeforePagingAndSeparatesVerificationDetails() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        mvc.perform(get("/api/admin/reviews").param("keyword","21").param("size","1"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].number").value(21));
+        var records = new ArrayList<Verification>();
+        for (int i = 1; i <= 12; i++) {
+            var c = new Candidate("style","R4","P2","src/Foo.java",i,List.of(),"详细原因","待查看的证据");
+            var a = new Attempt("建议",Check.FAIL,Check.PASS,Check.FAIL,"已遵守规范",null, Status.REJECTED);
+            records.add(new Verification(c,List.of(a),Status.REJECTED,40,false));
+        }
+        var id = UUID.randomUUID().toString();
+        var entry = new Archive.Record(id,"sample/other",99,"b".repeat(40),"SUCCESS","2026-12-01T00:00:00Z",
+            300,12,0,"",List.of(),List.of(),Map.of(),List.of(),"GITHUB",null,"feature","main",records);
+        archive.record(entry);
+        archive.record(entry);
+        mvc.perform(get("/api/admin/reviews").param("status","SUCCESS").param("keyword","FEATURE"))
+            .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].id").value(id));
+        mvc.perform(get("/api/admin/reviews/"+id)).andExpect(jsonPath("$.verifications[0]").doesNotExist());
+        mvc.perform(get("/api/admin/verifications").param("reviewId",id).param("page","2").param("size","10"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(12))
+            .andExpect(jsonPath("$.counts.REJECTED").value(12)).andExpect(jsonPath("$.items.length()").value(2))
+            .andExpect(jsonPath("$.items[0].line").value(11)).andExpect(jsonPath("$.items[0].attempts").doesNotExist())
+            .andExpect(jsonPath("$.items[0].evidence").doesNotExist());
+        mvc.perform(get("/api/admin/verifications").param("status","CONFIRMED"))
+            .andExpect(jsonPath("$.total").value(0)).andExpect(jsonPath("$.counts.REJECTED").value(12));
+        mvc.perform(get("/api/admin/verifications").param("keyword","foo.JAVA").param("size","3"))
+            .andExpect(jsonPath("$.total").value(12)).andExpect(jsonPath("$.items.length()").value(3));
+        mvc.perform(get("/api/admin/verifications").param("reviewId",id).param("keyword","feature"))
+            .andExpect(jsonPath("$.total").value(0)).andExpect(jsonPath("$.counts.REJECTED").doesNotExist());
+        mvc.perform(get("/api/admin/verifications").param("reviewId",id).param("keyword","R4").param("page","2"))
+            .andExpect(jsonPath("$.total").value(12)).andExpect(jsonPath("$.items.length()").value(2));
+        mvc.perform(get("/api/admin/verifications").param("keyword","sample/other"))
+            .andExpect(jsonPath("$.total").value(12));
+        mvc.perform(get("/api/admin/reviews/"+id+"/verifications/10"))
+            .andExpect(jsonPath("$.candidate.evidence").value("待查看的证据"))
+            .andExpect(jsonPath("$.attempts[0].reason").value("已遵守规范"));
+        mvc.perform(get("/api/admin/reviews/"+id+"/verifications/12")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/admin/verifications").param("page","0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/admin/verifications").param("size","51")).andExpect(status().isBadRequest());
+    }
+
+    @Test void restartLoadsOldRecordsAndPruneRemovesExistingIndexRows() throws Exception {
+        var first = items(controller.list(1,10)).get(0);
+        var path = dir.resolve("reviews").resolve(first.get("id") + ".json");
+        var mapper = new ObjectMapper();
+        var old = mapper.readTree(path.toFile());
+        ((com.fasterxml.jackson.databind.node.ObjectNode)old).remove("verifications");
+        mapper.writeValue(path.toFile(),old);
+        var restarted = new Archive(new Policy(new MockEnvironment().withProperty("APP_DATA_DIR",dir.toString())),mapper);
+        var view = new RecordController(restarted,null);
+        assertThat(view.list(1,10)).containsEntry("total",23);
+        assertThat(view.verifications(1,10,"ALL","",null)).containsEntry("total",0);
+        java.nio.file.Files.setLastModifiedTime(path,java.nio.file.attribute.FileTime.from(Instant.EPOCH));
+        restarted.prune(90);
+        assertThat(view.list(1,10)).containsEntry("total",22);
+        assertThat(items(view.list(1,10))).extracting(row -> row.get("id")).doesNotContain(first.get("id"));
+    }
+
     @Test void returnsRequestedPageNewestFirstWithTotal()throws Exception {
         var first=controller.list(1,10);
         assertThat(first).containsEntry("total",23).containsEntry("page",1).containsEntry("size",10);

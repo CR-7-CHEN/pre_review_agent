@@ -9,6 +9,7 @@ import dev.prreview.platform.*;
 import dev.prreview.storage.JsonStore;
 import dev.prreview.tools.ReviewTools;
 import dev.prreview.workspace.SafeFiles;
+import io.agentscope.core.model.Model;
 import io.agentscope.core.state.AgentStateStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
@@ -43,6 +44,7 @@ public class ReviewService {
     private final Archive archive;
     private final FullSourceFactory sources;
     private final FullEngine engine;
+    private final VerifierAgent verifier;
     private final RuleWorkspace rules;
     private final AgentStateStore agentState;
     private final OutcomeLedger ledger;
@@ -65,9 +67,11 @@ public class ReviewService {
         var cipher=new SecretCipher(env.getProperty("APP_MASTER_KEY"));
         agentState=new EncryptedAgentStateStore(policy.data.resolve("agent-state"),cipher,new JsonStore(mapper));
         ledger=new OutcomeLedger(policy.data,cipher,new JsonStore(mapper),archive,notifications,mapper);
-        var coordinator=new SubagentReview(mapper,new ModelGate(policy.modelConcurrency));
+        var gate=new ModelGate(policy.modelConcurrency);
+        verifier=new VerifierAgent(mapper,gate);
+        var coordinator=new SubagentReview(mapper,gate);
         engine=(snapshot,reviewable,model,tools,session,previous,timeout,calls,expired)->coordinator.run(
-            ModelReview.model(model),tools,policy.data,rules.subagentsDirectory(),snapshot,reviewable,session,previous,policy.rounds,timeout,calls,agentState,expired);
+            reviewable.isEmpty()?null:createModel(model),tools,policy.data,rules.subagentsDirectory(),snapshot,reviewable,session,previous,policy.rounds,timeout,calls,agentState,expired);
     }
     public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
                          Archive archive,SourceFactory sources,Engine engine)throws Exception {
@@ -86,8 +90,10 @@ public class ReviewService {
         this.archive=archive;this.sources=(pull,base,diffBase)->sources.open(pull,base);this.rules=rules;agentState=null;
         this.engine=engine::review;
         byte[] key=new byte[32];new java.security.SecureRandom().nextBytes(key);var mapper=new ObjectMapper();
+        verifier=new VerifierAgent(mapper,new ModelGate(policy.modelConcurrency));
         ledger=new OutcomeLedger(policy.data,new SecretCipher(Base64.getEncoder().encodeToString(key)),new JsonStore(mapper),archive,notifications,mapper);
     }
+    protected Model createModel(ModelSettings settings) { return ModelReview.model(settings); }
     protected String baseCommit(PlatformClient.Info info) throws Exception { return platform.targetCommit(info); }
     private boolean eligible(PlatformClient.Info info) {
         return info.open()&&!info.draft()&&(!info.fork()||policy.forks)&&SettingsService.allows(settings.repositories(),info.pull());
@@ -100,6 +106,7 @@ public class ReviewService {
         List<String> discarded=new ArrayList<>();
         Map<String,FindingFilter.RuleStat> ruleStats=Map.of();
         List<SubagentReview.SubagentMetric> subagentMetrics=List.of();
+        VerifierAgent.Result verified=null;
         Pull pull=job;
         Archive.Session session=null;
         String reviewedSource=null,reviewedTarget=null;
@@ -127,7 +134,6 @@ public class ReviewService {
                 var repoRules=RepoRuleLoader.load(pull.repository(),source.targetRules(targetBase));
                 var ruleSnapshot=globalRules.withRepoRules(repoRules);
                 if(ruleSnapshot.ruleIds().isEmpty())throw new NoRules();
-                ModelSettings model=settings.modelSnapshot();
                 Map<String,Long> remote=platform.comments(pull);
                 session.summaryId=remote.get("summary");
                 Set<String> published=new HashSet<>(session.published.keySet());published.addAll(remote.keySet());
@@ -148,21 +154,27 @@ public class ReviewService {
                 selectedFull.files().forEach(f->reviewableMap.put(f.path(),f));
                 selectedDelta.files().forEach(f->reviewableMap.put(f.path(),f));
                 check(active,expired);
+                ModelSettings model=reviewableMap.isEmpty()?null:settings.modelSnapshot();
                 SubagentReview.Result subResult=engine.review(ruleSnapshot,List.copyOf(reviewableMap.values()),model,tools,pull.key(),
                     Map.of("lastReviewedHead",session.head==null?"":session.head,"published",session.published.values(),"previousPr",session.previousPr),
                     Duration.ofMillis(Math.max(1,policy.seconds*1000L-Duration.between(start,Instant.now()).toMillis())),calls,expired::get);
                 Findings output=subResult.findings();
                 subagentMetrics=subResult.metrics();
-                partial=subResult.isPartial();
+                var candidates=new FindingFilter().filter(output,selectedDelta.files(),all,published,policy.comments,ruleSnapshot.ruleIds());
+                verified=verifier.verify(()->createModel(model),tools,policy.data,ruleSnapshot,subResult,candidates,
+                    policy.rounds,start.plusSeconds(policy.seconds),calls,active);
+                result=verified.filtered();
+                subagentMetrics=verified.metrics();
+                discarded.addAll(result.discarded());discarded.addAll(subResult.discarded());
+                ruleStats=mergeOutOfScope(result.ruleStats(),subResult.outOfScope(),ruleSnapshot.ruleIds());skipped.putAll(tools.skipped());
+                verified.throwIfFatal();
+                partial=subResult.isPartial()||!verified.failure().isBlank();
                 deadlines.startPublishing((policy.seconds+policy.publishGraceSeconds)*1000L-Duration.between(start,Instant.now()).toMillis());
                 if(partial) {
                     status="PARTIAL";
-                    failure=subResult.partialFailure();
+                    failure=String.join("；",List.of(subResult.partialFailure(),verified.failure()).stream().filter(s->!s.isBlank()).toList());
                 }
                 check(active,publishExpired);
-                result=new FindingFilter().filter(output,selectedDelta.files(),all,published,policy.comments,ruleSnapshot.ruleIds());
-                discarded.addAll(result.discarded());discarded.addAll(subResult.discarded());
-                ruleStats=mergeOutOfScope(result.ruleStats(),subResult.outOfScope(),ruleSnapshot.ruleIds());skipped.putAll(tools.skipped());
             }
             if(!result.lines().isEmpty()) {
                 List<PlatformClient.LineComment> pending=result.lines().stream()
@@ -172,10 +184,12 @@ public class ReviewService {
                 int batchSize=Math.max(1,platform.linePublishBatchSize(pull));
                 final Pull currentPull=pull;
                 final Archive.Session currentSession=session;
+                final VerifierAgent.Result currentVerification=verified;
                 for(int offset=0;offset<pending.size();offset+=batchSize) {
                     List<PlatformClient.LineComment> batch=pending.subList(offset,Math.min(pending.size(),offset+batchSize));
                     assertOpen(currentPull,reviewedTarget,active,publishExpired);
                     platform.publishLines(currentPull,batch,(comment,id)->{
+                        currentVerification.linePublished(comment.marker());
                         var issue=issue(comment.finding());
                         currentSession.published.put(comment.marker(),new Archive.Published(currentPull.head(),id,issue));
                         notices.add(new Notice(issue,comment.finding().suggestion(),comment.finding().evidence()));
@@ -184,10 +198,11 @@ public class ReviewService {
                     if(batchSize>1)archive.save(currentPull,currentSession);
                 }
             }
-            for(var finding:result.prFindings())notices.add(new Notice(issue(finding),finding.suggestion(),null));
             assertOpen(pull,reviewedTarget,active,publishExpired);
             String summaryText=summary(pull,full,result,discarded.size(),skipped,subagentMetrics,session,partial);
             session.summaryId=platform.summary(pull,session.summaryId,summaryText);
+            verified.summaryPublished();
+            for(var finding:result.prFindings())notices.add(new Notice(issue(finding),finding.suggestion(),null));
             if(!partial) {
                 session.head=pull.head();
                 session.targetBranch=info.targetBranch();
@@ -226,7 +241,8 @@ public class ReviewService {
             List<Archive.Issue> issues=notices.stream().map(Notice::issue).toList();
             var record=new Archive.Record(UUID.randomUUID().toString(),pull.repository(),pull.number(),pull.head(),status,
                 start.toString(),duration,calls.get(),issues.size(),failure,List.copyOf(issues),List.copyOf(discarded),
-                ruleStats,subagentMetrics,pull.platform().name(),pull.gitlabOrigin(),reviewedSource,reviewedTarget);
+                ruleStats,subagentMetrics,pull.platform().name(),pull.gitlabOrigin(),reviewedSource,reviewedTarget,
+                verified==null?List.of():verified.records());
             String bodyText=notificationText(pull,status,failure,notices);
             WebhookNotificationPayload webhookPayload=webhookNotification!=null && webhookNotification.enabled()
                 ? webhookPayload(pull,record,notices,bodyText,webhookNotification.includeEvidence()) : null;
@@ -297,7 +313,7 @@ public class ReviewService {
                 text.append("\n- ").append(SubagentReview.label(m.name())).append("：").append(m.failure()==null?"未完成":m.failure());
             }
         }
-        if(issues.isEmpty())text.append(partial?"\n\n已完成维度未发现不符合项":"\n\n未发现不符合项");
+        if(issues.isEmpty())text.append(partial?"\n\n本次没有已确认的意见，部分检查尚未完成":"\n\n未发现不符合项");
         for(PrFinding f:result.prFindings())text.append("\n\n- [").append(f.severity()).append("][").append(f.rule()).append("] ")
             .append(f.reason()).append("\n  文件：").append(String.join(", ",f.files())).append("\n  建议：").append(f.suggestion());
         if(!skipped.isEmpty()) {text.append("\n\n跳过或截断（这些文件不代表没有问题）：");skipped.forEach((path,why)->text.append("\n- ").append(path).append("：").append(why));}
@@ -347,7 +363,7 @@ public class ReviewService {
         StringBuilder text=new StringBuilder(pull.url()).append("\n提交：").append(pull.head()).append("\n").append(statusLabel(status)).append("\n").append(counts(issues));
         if(!failure.isBlank())text.append("\n原因：").append(failure);
         if(issues.isEmpty()&&status.equals("SUCCESS"))text.append("\n未发现不符合项");
-        else if(issues.isEmpty()&&status.equals("PARTIAL"))text.append("\n已完成维度未发现不符合项");
+        else if(issues.isEmpty()&&status.equals("PARTIAL"))text.append("\n本次没有已确认的意见，部分检查尚未完成");
         for(var notice:notices) {
             var f=notice.issue();
             text.append("\n[").append(f.severity()).append("][").append(f.rule()).append("] ")

@@ -382,7 +382,7 @@ class GitLabPlatformTest {
 
         var archive = new Archive(policy, mapper);
         var memPlatform = new DualMemoryPlatform();
-        var service = new ReviewService(policy, memPlatform, settings, new NotificationService((n, s, t) -> {}),
+        var service = new FixtureReviewService(policy, memPlatform, settings, new NotificationService((n, s, t) -> {}),
             archive,
             (pull, base) -> new ReviewSource() {
                 public Path root() { return dir; }

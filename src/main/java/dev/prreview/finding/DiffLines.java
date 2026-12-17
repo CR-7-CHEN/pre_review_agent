@@ -9,6 +9,14 @@ public final class DiffLines {
     private DiffLines() {}
 
     public static NavigableMap<Integer,String> right(String patch) {
+        return right(patch,false);
+    }
+
+    public static NavigableMap<Integer,String> added(String patch) {
+        return right(patch,true);
+    }
+
+    private static NavigableMap<Integer,String> right(String patch,boolean addedOnly) {
         NavigableMap<Integer,String> lines=new TreeMap<>();
         if(patch==null) return lines;
         int line=-1,remaining=0;
@@ -20,7 +28,11 @@ public final class DiffLines {
                 continue;
             }
             if(line<0 || remaining<=0 || raw.isEmpty()) continue;
-            if(raw.charAt(0)=='+' || raw.charAt(0)==' ') { lines.put(line++,raw.substring(1)); remaining--; }
+            if(raw.charAt(0)=='+' || raw.charAt(0)==' ') {
+                if(!addedOnly || raw.charAt(0)=='+') lines.put(line,raw.substring(1));
+                line++;
+                remaining--;
+            }
         }
         return lines;
     }

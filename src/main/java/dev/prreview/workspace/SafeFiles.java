@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
-import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 
 public final class SafeFiles {
     public record ReadResult(String text, boolean truncated) {}
@@ -92,12 +92,16 @@ public final class SafeFiles {
     }
 
     public ReadResult readFile(String path,int startLine,int endLine) {
+        return readFile(path,startLine,endLine,UnaryOperator.identity());
+    }
+
+    public ReadResult readFile(String path,int startLine,int endLine,UnaryOperator<String> redact) {
         if(startLine<1 || endLine<startLine) throw denied("行号范围无效");
         Prefix data=prefix(checked(path));
         StringBuilder out=new StringBuilder();
         boolean truncated=false;
         int line=0;
-        for (String s:(Iterable<String>)data.text().lines()::iterator) {
+        for (String s:(Iterable<String>)redact.apply(data.text()).lines()::iterator) {
             if(++line<startLine) continue;
             if(line>endLine) break;
             if(!append(out,line+": "+s+"\n")) { truncated=true; break; }
@@ -116,10 +120,10 @@ public final class SafeFiles {
     public Map<String,String> notices() { synchronized(notices) { return Map.copyOf(notices); } }
 
     public ReadResult grep(String pattern,String glob) {
-        return grep(pattern,glob,() -> Thread.currentThread().isInterrupted());
+        return grep(pattern,glob,UnaryOperator.identity());
     }
 
-    private ReadResult grep(String pattern,String glob,BooleanSupplier cancelled) {
+    public ReadResult grep(String pattern,String glob,UnaryOperator<String> redact) {
         if(pattern==null || pattern.isBlank() || pattern.length()>256) throw denied("搜索词无效");
         if(glob==null || glob.length()>256 || !validPath(glob) || glob.matches(".*[{}\\[\\]].*")) throw denied("拒绝：搜索路径无效");
         if(sensitive(glob) || excluded(glob)) throw denied("拒绝：受保护的搜索路径");
@@ -133,14 +137,14 @@ public final class SafeFiles {
             Files.walkFileTree(root,Set.of(),48,new SimpleFileVisitor<>() {
                 private String name(Path p) { return root.relativize(p).toString().replace('\\','/'); }
                 @Override public FileVisitResult preVisitDirectory(Path dir,BasicFileAttributes attrs) throws IOException {
-                    if(cancelled.getAsBoolean()) throw denied("搜索已取消");
+                    if(Thread.currentThread().isInterrupted()) throw denied("搜索已取消");
                     if(dir.equals(root)) return FileVisitResult.CONTINUE;
                     if(sensitive(name(dir)) || excluded(name(dir)) || Files.isSymbolicLink(dir) || !dir.toRealPath().startsWith(root))
                         return FileVisitResult.SKIP_SUBTREE;
                     return FileVisitResult.CONTINUE;
                 }
                 @Override public FileVisitResult visitFile(Path file,BasicFileAttributes attrs) {
-                    if(cancelled.getAsBoolean()) throw denied("搜索已取消");
+                    if(Thread.currentThread().isInterrupted()) throw denied("搜索已取消");
                     if(++visited[0]>10000) { truncated[0]=true; return FileVisitResult.TERMINATE; }
                     String filename=name(file);
                     if(!attrs.isRegularFile() || !matcher.matches(root.relativize(file)) || sensitive(filename) || excluded(filename)) return FileVisitResult.CONTINUE;
@@ -148,11 +152,12 @@ public final class SafeFiles {
                     try { data=prefix(checked(filename)); }
                     catch(IllegalArgumentException e) { return FileVisitResult.CONTINUE; }
                     if(data.truncated()) { truncated[0]=true; notices.put(filename,"搜索范围已截断"); }
+                    if(!data.text().contains(pattern)) return FileVisitResult.CONTINUE;
                     int line=0;
-                    for(String s:(Iterable<String>)data.text().lines()::iterator) {
+                    for(String s:(Iterable<String>)redact.apply(data.text()).lines()::iterator) {
                         line++;
                         if(!s.contains(pattern)) continue;
-                        if(++count[0]>maxGrepResults || !append(out,filename+":"+line+": "+s+"\n")) {
+                        if(++count[0]>maxGrepResults || !append(out,redact.apply(filename)+":"+line+": "+s+"\n")) {
                             truncated[0]=true; notices.put(filename,"搜索结果已截断"); return FileVisitResult.TERMINATE;
                         }
                     }

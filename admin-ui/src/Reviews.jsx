@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Button, Empty, Input, Modal, Table, Tag } from 'antd';
-import { Load, Panel, StatusPill, useLoad } from './common.jsx';
+import React, { useState } from 'react';
+import { Button, Modal, Tabs, Tag } from 'antd';
+import { Load, StatusPill, useLoad } from './common.jsx';
 import {
   branchFlow,
+  formatReviewTime,
   isLineLevel,
   location,
   prLabel,
@@ -13,7 +14,9 @@ import {
   subagentLine,
 } from './findings.js';
 
-const PAGE_SIZE = 10;
+import RecordTable from './RecordTable.jsx';
+import Verifications from './Verifications.jsx';
+
 const labels = {
   SUCCESS: '评审完成',
   PARTIAL: '部分完成',
@@ -40,18 +43,6 @@ function State({ status }) {
       {labels[status] || status}
     </StatusPill>
   );
-}
-
-function formatReviewTime(value) {
-  const date = new Date(value);
-  const year = String(date.getFullYear()).padStart(4, '0');
-  const [month, day, hour, minute] = [
-    date.getMonth() + 1,
-    date.getDate(),
-    date.getHours(),
-    date.getMinutes(),
-  ].map((part) => String(part).padStart(2, '0'));
-  return `${year}-${month}-${day} ${hour}:${minute}`;
 }
 
 function Finding({ item }) {
@@ -133,67 +124,20 @@ function Details({ api, id }) {
                 {r.failure}
               </div>
             )}
-            <div className="section-head">
-              <h3>
-                评审意见 <span>{findings.length}</span>
-              </h3>
-              <div className="severity-counts">
-                {severityCounts(findings).map((c) => (
-                  <Tag key={c.severity} className={'severity ' + c.severity}>
-                    {c.severity} × {c.count}
-                  </Tag>
-                ))}
-              </div>
-            </div>
-            {findings.length ? (
-              <ol className="findings">
-                {findings.map((f, i) => (
-                  <Finding key={i} item={f} />
-                ))}
-              </ol>
-            ) : (
-              <p className="sub empty-note">
-                {r.status === 'SUCCESS'
-                  ? '未发现不符合项。'
-                  : r.status === 'PARTIAL'
-                    ? '已完成维度未发现不符合项。'
-                    : '本次没有已发布的意见。'}
-              </p>
-            )}
-            <div className="section-head">
-              <h3>
-                被丢弃的意见 <span>{discarded.length}</span>
-              </h3>
-            </div>
-            {discarded.length ? (
-              <ul className="discarded">
-                {discarded.map((reason, i) => (
-                  <li key={i}>{reason}</li>
-                ))}
-              </ul>
-            ) : (
-              <p className="sub empty-note">没有被丢弃的意见。</p>
-            )}
-            {subagents.length > 0 && (
-              <>
-                <div className="section-head">
-                  <h3>
-                    子智能体执行 <span>{subagents.length}</span>
-                  </h3>
-                </div>
-                <ul className="subagents">
-                  {subagents.map((s) => {
-                    const line = subagentLine(s);
-                    return (
-                      <li key={s.name} className={line.status.toLowerCase()}>
-                        <span className="subagent-name">{line.name}</span>
-                        <span className="subagent-text">{line.text}</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </>
-            )}
+            <Tabs
+              items={[
+                {
+                  key: 'review',
+                  label: '评审结果',
+                  children: <ReviewResults findings={findings} discarded={discarded} subagents={subagents} status={r.status} />,
+                },
+                {
+                  key: 'verifications',
+                  label: '复查记录',
+                  children: <Verifications api={api} reviewId={id} />,
+                },
+              ]}
+            />
           </>
         );
       }}
@@ -201,40 +145,76 @@ function Details({ api, id }) {
   );
 }
 
-export default function Reviews({ api }) {
-  const [page, setPage] = useState(1),
-    [selected, setSelected] = useState(null),
-    [shown, setShown] = useState(null),
-    [statusFilter, setStatusFilter] = useState('ALL'),
-    [keyword, setKeyword] = useState('');
-  const state = useLoad(
-    api,
-    '/api/admin/reviews?page=' + page + '&size=' + PAGE_SIZE,
+function ReviewResults({ findings, discarded, subagents, status }) {
+  return (
+    <>
+      <div className="section-head">
+        <h3>
+          评审意见 <span>{findings.length}</span>
+        </h3>
+        <div className="severity-counts">
+          {severityCounts(findings).map((c) => (
+            <Tag key={c.severity} className={'severity ' + c.severity}>
+              {c.severity} × {c.count}
+            </Tag>
+          ))}
+        </div>
+      </div>
+      {findings.length ? (
+        <ol className="findings">
+          {findings.map((f, i) => (
+            <Finding key={i} item={f} />
+          ))}
+        </ol>
+      ) : (
+        <p className="sub empty-note">
+          {status === 'SUCCESS'
+            ? '未发现不符合项。'
+            : status === 'PARTIAL'
+              ? '本次没有已确认的意见，部分检查尚未完成。'
+              : '本次没有已发布的意见。'}
+        </p>
+      )}
+      <div className="section-head">
+        <h3>
+          被丢弃的意见 <span>{discarded.length}</span>
+        </h3>
+      </div>
+      {discarded.length ? (
+        <ul className="discarded">
+          {discarded.map((reason, i) => (
+            <li key={i}>{reason}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="sub empty-note">没有被丢弃的意见。</p>
+      )}
+      {subagents.length > 0 && (
+        <>
+          <div className="section-head">
+            <h3>
+              子智能体执行 <span>{subagents.length}</span>
+            </h3>
+          </div>
+          <ul className="subagents">
+            {subagents.map((s) => {
+              const line = subagentLine(s);
+              return (
+                <li key={s.name} className={line.status.toLowerCase()}>
+                  <span className="subagent-name">{line.name}</span>
+                  <span className="subagent-text">{line.text}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </>
   );
-  useEffect(() => {
-    const data = state.data;
-    if (!data) return;
-    if (data.items.length === 0 && data.total > 0 && page > 1)
-      setPage(Math.ceil(data.total / PAGE_SIZE));
-    else setShown(data);
-  }, [state.data, page]);
+}
 
-  const filterItems = (items) => {
-    const q = keyword.trim().toLowerCase();
-    return (items || []).filter((r) => {
-      if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        (r.repository || '').toLowerCase().includes(q) ||
-        (r.sourceBranch || '').toLowerCase().includes(q) ||
-        (r.targetBranch || '').toLowerCase().includes(q) ||
-        String(r.number || '').includes(q) ||
-        (r.head || '').toLowerCase().includes(q) ||
-        (r.failure || '').toLowerCase().includes(q)
-      );
-    });
-  };
-
+export default function Reviews({ api }) {
+  const [selected, setSelected] = useState(null);
   const columns = [
     {
       title: '仓库 / PR·MR',
@@ -315,77 +295,19 @@ export default function Reviews({ api }) {
   ];
 
   return (
-    <Panel
-      title="评审记录"
-      subtitle="按时间倒序展示所有 PR / MR 自动评审记录，点击任意一行查看行级证据与子智能体明细。"
-      extra={
-        <Button onClick={state.refresh} loading={!!(state.loading || state.refreshing)}>
-          刷新记录
-        </Button>
-      }
-    >
-      <div className="reviews-toolbar">
-        <div className="filter-pills" role="group" aria-label="按状态筛选">
-          {FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              className={
-                statusFilter === f.key ? 'filter-pill active' : 'filter-pill'
-              }
-              onClick={() => setStatusFilter(f.key)}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        <Input
-          allowClear
-          className="reviews-search"
-          placeholder="搜索本页仓库、分支、编号或提交…"
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-        />
-      </div>
-      <Load state={shown && !state.error ? { data: shown } : state}>
-        {(data) => {
-          const rows = filterItems(data.items);
-          return (
-            <Table
-              rowKey="id"
-              dataSource={rows}
-              loading={!!(state.loading || state.refreshing)}
-              columns={columns}
-              tableLayout="fixed"
-              scroll={{ x: 960 }}
-              size="middle"
-              pagination={{
-                current: page,
-                pageSize: PAGE_SIZE,
-                total: data.total,
-                showSizeChanger: false,
-                hideOnSinglePage: true,
-                onChange: setPage,
-              }}
-              locale={{
-                emptyText: (
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description={
-                      data.items.length > 0
-                        ? '当前筛选条件下没有匹配的评审记录。'
-                        : '暂无评审记录。收到符合条件的 PR 事件后，记录会出现在这里。'
-                    }
-                  />
-                ),
-              }}
-            />
-          );
-        }}
-      </Load>
+    <>
+      <RecordTable
+        api={api}
+        kind="reviews"
+        title="评审记录"
+        filters={FILTERS}
+        columns={columns}
+        searchHint="搜索仓库、分支、编号或提交…"
+        emptyText="暂无评审记录。"
+      />
       <Modal
         title="评审详情"
-        width={740}
+        width={860}
         open={!!selected}
         onCancel={() => setSelected(null)}
         footer={null}
@@ -395,6 +317,6 @@ export default function Reviews({ api }) {
       >
         {selected && <Details api={api} id={selected} />}
       </Modal>
-    </Panel>
+    </>
   );
 }

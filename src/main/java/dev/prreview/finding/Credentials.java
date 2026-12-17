@@ -26,7 +26,7 @@ public final class Credentials {
 
     public static String redact(String value) {
         if(value==null || value.isEmpty()) return value;
-        String result=PRIVATE_KEY.matcher(value).replaceAll(Matcher.quoteReplacement("[私钥内容已打码]"));
+        String result=replace(PRIVATE_KEY,value,m->m.group().replaceAll("(?m)^([+ -]?)[^\\r\\n]+","$1[私钥内容已打码]"));
         for(Pattern token:TOKENS) result=replace(token,result,m->FindingFilter.mask(m.group()));
         result=replace(URL_PASSWORD,result,m->m.group(1)+FindingFilter.mask(m.group(2))+m.group(3));
         result=replace(QUOTED_VALUE,result,m->m.group(1)+m.group(2)+FindingFilter.mask(m.group(3))+m.group(4));
