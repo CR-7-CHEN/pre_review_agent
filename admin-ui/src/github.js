@@ -108,3 +108,11 @@ export function connectErrorModal(error, label) {
     content: error?.message || `连接 ${label} 失败，请稍后重试。`,
   };
 }
+
+export function initialWebhookNotification(initial) {
+  const hasSavedConfig = Boolean(initial?.url || initial?.secretConfigured);
+  return {
+    ...initial,
+    enabled: hasSavedConfig ? Boolean(initial?.enabled) : true,
+  };
+}

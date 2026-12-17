@@ -5,6 +5,7 @@ import {
   connectErrorModal,
   connectNoticeKind,
   filterPlatformRepos,
+  initialWebhookNotification,
   mergeRepos,
   validateConnectInput,
 } from './github.js';
@@ -612,7 +613,7 @@ export function NotificationForm({ api, initial, onSaved }) {
 }
 
 export function WebhookNotificationForm({ api, initial, onSaved }) {
-  const [config, setConfig] = useState(initial),
+  const [config, setConfig] = useState(() => initialWebhookNotification(initial)),
     [secret, setSecret] = useState(''),
     [clearSecret, setClearSecret] = useState(false);
   const op = useSettings(api, '/api/admin/notification/webhook', (r) => {

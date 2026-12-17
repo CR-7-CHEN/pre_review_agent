@@ -4,6 +4,7 @@ import {
   connectErrorModal,
   connectNoticeKind,
   filterPlatformRepos,
+  initialWebhookNotification,
   isTimeoutError,
   mergeRepos,
   validateConnectInput,
@@ -98,4 +99,33 @@ test('连接错误按超时、缺令牌与普通失败分类映射弹窗文案',
   );
   assert.equal(authModal.kind, 'error');
   assert.equal(authModal.title, '连接失败');
+});
+
+test('Webhook 通知未配置时开关默认打开，已保存配置时保留已保存开关状态', () => {
+  const unconfigured = initialWebhookNotification({
+    enabled: false,
+    url: '',
+    authType: 'STANDARD_WEBHOOKS',
+    secretConfigured: false,
+    configured: false,
+  });
+  assert.equal(unconfigured.enabled, true);
+
+  const disabledSaved = initialWebhookNotification({
+    enabled: false,
+    url: 'https://api.grok.com/v1/automations/webhook/ep',
+    authType: 'STANDARD_WEBHOOKS',
+    secretConfigured: true,
+    configured: false,
+  });
+  assert.equal(disabledSaved.enabled, false);
+
+  const enabledSaved = initialWebhookNotification({
+    enabled: true,
+    url: 'https://api.grok.com/v1/automations/webhook/ep',
+    authType: 'STANDARD_WEBHOOKS',
+    secretConfigured: true,
+    configured: true,
+  });
+  assert.equal(enabledSaved.enabled, true);
 });
