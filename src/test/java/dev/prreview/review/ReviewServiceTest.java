@@ -422,9 +422,14 @@ class ReviewServiceTest {
     @Test void closedAndModelFailureAreRecordedAndFailureNotificationSurvivesGitHubFailure()throws Exception {
         platform.open=false;service.review(platform.pull,()->true);
         assertThat(engineCalls.get()).isZero();assertThat(platform.summary).isEmpty();assertThat(messages).isEmpty();
+        assertThat(archive.list()).isEmpty();
+        assertThat(archive.prStates()).containsEntry(Archive.prKey(platform.pull),"CLOSED");
         platform.open=true;platform.fail=true;service.review(platform.pull,()->true);
         assertThat(messages).hasSize(1);assertThat(messages.get(0)).contains("评审失败").doesNotContain("FAILED");
-        assertThat(archive.list()).anySatisfy(r->assertThat(r.status()).isEqualTo("FAILED"));
+        assertThat(archive.list()).singleElement().satisfies(r->{
+            assertThat(r.status()).isEqualTo("FAILED");
+            assertThat(r.prState()).isEqualTo("OPEN");
+        });
     }
     @Test void repositoryRemovedFromWhitelistCancelsWithoutCommentsOrNotifications()throws Exception {
         full=List.of(file(2));response=new Findings(lines(2),List.of());
@@ -434,7 +439,7 @@ class ReviewServiceTest {
         when(settings.repositories()).thenReturn(Set.of("owner/repo"),Set.of());
         service.review(platform.pull,()->true);
         assertThat(engineCalls.get()).isEqualTo(1);assertThat(platform.lines).isEmpty();assertThat(platform.summary).isEmpty();assertThat(messages).isEmpty();
-        assertThat(archive.list()).hasSize(2).allSatisfy(r->assertThat(r.status()).isEqualTo("CANCELLED"));
+        assertThat(archive.list()).isEmpty();
     }
     @Test void outOfScopeCountsAreAddedToRuleStatsOnlyForActiveRules() {
         var merged=ReviewService.mergeOutOfScope(Map.of("R2",new FindingFilter.RuleStat(3,1)),Map.of("R2",2,"R5",1,"R99",4),Set.of("R2","R5"));
@@ -477,7 +482,7 @@ class ReviewServiceTest {
                 return new Findings(List.of(),List.of());
             });
         candidate.review(platform.pull,()->true);
-        assertThat(archive.list()).singleElement().satisfies(record->assertThat(record.status()).isEqualTo("CANCELLED"));
+        assertThat(archive.list()).isEmpty();
         assertThat(platform.summary).isEmpty();
     }
     @Test void onlyAddedLinesArePublishedAndPlatformIsRecorded()throws Exception {

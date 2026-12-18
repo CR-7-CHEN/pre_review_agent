@@ -38,7 +38,7 @@ final class RecordIndex {
         }
     }
 
-    private record Entry(Instant started, Map<String,Object> header, List<VerificationRow> rows,
+    private record Entry(Instant started, String prKey, String prState, Map<String,Object> header, List<VerificationRow> rows,
                          Map<String,RuleStat> stats) {
         static Entry from(Archive.Record r) {
             Map<String,Object> item = new LinkedHashMap<>();
@@ -59,7 +59,7 @@ final class RecordIndex {
             item.put("verificationCount", r.verifications().size());
             List<VerificationRow> rows = new ArrayList<>();
             for (var v : r.verifications()) rows.add(VerificationRow.from(rows.size(), v));
-            return new Entry(Instant.parse(r.startedAt()), Collections.unmodifiableMap(item), List.copyOf(rows), r.ruleStats());
+            return new Entry(Instant.parse(r.startedAt()), Archive.prKey(r), r.prState(), Collections.unmodifiableMap(item), List.copyOf(rows), r.ruleStats());
         }
 
         boolean matches(String query) {
@@ -71,7 +71,17 @@ final class RecordIndex {
 
     private static final List<String> SEARCH_FIELDS = List.of("repository", "sourceBranch", "targetBranch", "number", "head", "failure");
     private final Map<String,Entry> byId = new HashMap<>();
+    private final Map<String,String> prStates = new HashMap<>();
     private List<Entry> sorted;
+
+    void setPrStates(Map<String,String> states) {
+        prStates.clear();
+        if (states != null) prStates.putAll(states);
+    }
+
+    void setPrState(String key, String state) {
+        if (key != null && state != null) prStates.put(key, state);
+    }
 
     void put(Archive.Record record) {
         byId.put(record.id(), Entry.from(record));
@@ -109,8 +119,13 @@ final class RecordIndex {
         for (var entry : entries(reviewId)) {
             boolean match = query.isEmpty() || (reviewId == null && entry.matches(query));
             if (!verifications) {
+                if ("CANCELLED".equals(entry.header().get("status"))) continue;
                 if (!match || !("ALL".equals(status) || status.equals(entry.header().get("status")))) continue;
-                if (total++ >= offset && items.size() < size) items.add(entry.header());
+                if (total++ >= offset && items.size() < size) {
+                    Map<String,Object> row = new LinkedHashMap<>(entry.header());
+                    row.put("prState", prStates.getOrDefault(entry.prKey(), entry.prState()));
+                    items.add(row);
+                }
                 continue;
             }
             for (var row : entry.rows()) {

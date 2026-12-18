@@ -1,6 +1,7 @@
 package dev.prreview.review;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.prreview.agent.SubagentReview;
 import dev.prreview.agent.Verification;
@@ -27,13 +28,21 @@ public class Archive {
     public record Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
                          int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
                          Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents,
-                         String platform,String gitlabOrigin,String sourceBranch,String targetBranch,List<Verification> verifications) {
+                         String platform,String gitlabOrigin,String sourceBranch,String targetBranch,List<Verification> verifications,
+                         String prState) {
+        public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
+                      int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
+                      Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents,
+                      String platform,String gitlabOrigin,String sourceBranch,String targetBranch,List<Verification> verifications) {
+            this(id,repository,number,head,status,startedAt,durationMs,modelCalls,findingCount,failure,findings,discarded,
+                ruleStats,subagents,platform,gitlabOrigin,sourceBranch,targetBranch,verifications,"OPEN");
+        }
         public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
                       int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
                       Map<String,FindingFilter.RuleStat> ruleStats,List<SubagentReview.SubagentMetric> subagents,
                       String platform,String gitlabOrigin,String sourceBranch,String targetBranch) {
             this(id,repository,number,head,status,startedAt,durationMs,modelCalls,findingCount,failure,findings,discarded,
-                ruleStats,subagents,platform,gitlabOrigin,sourceBranch,targetBranch,List.of());
+                ruleStats,subagents,platform,gitlabOrigin,sourceBranch,targetBranch,List.of(),"OPEN");
         }
         public Record {
             verifications = verifications == null ? List.of() : List.copyOf(verifications);
@@ -44,6 +53,13 @@ public class Archive {
             platform = Platform.GITLAB.name().equals(platform) ? Platform.GITLAB.name() : Platform.GITHUB.name();
             sourceBranch = sourceBranch == null || sourceBranch.isBlank() ? null : sourceBranch;
             targetBranch = targetBranch == null || targetBranch.isBlank() ? null : targetBranch;
+            prState = "CLOSED".equals(prState) ? "CLOSED" : "OPEN";
+        }
+        public Record withPrState(String nextState) {
+            String normalized = "CLOSED".equals(nextState) ? "CLOSED" : "OPEN";
+            if (normalized.equals(prState)) return this;
+            return new Record(id,repository,number,head,status,startedAt,durationMs,modelCalls,findingCount,failure,
+                findings,discarded,ruleStats,subagents,platform,gitlabOrigin,sourceBranch,targetBranch,verifications,normalized);
         }
         public Record(String id,String repository,int number,String head,String status,String startedAt,long durationMs,
                       int modelCalls,int findingCount,String failure,List<Issue> findings,List<String> discarded,
@@ -72,7 +88,9 @@ public class Archive {
         public Map<String,Published> published=new LinkedHashMap<>();
         public List<Issue> previousPr=List.of();
     }
+    private static final TypeReference<Map<String,String>> PR_STATE_MAP = new TypeReference<>() {};
     private final JsonStore store;
+    private final ObjectMapper mapper;
     private final Path data;
     private final DatabaseStore db;
     private RecordIndex index;
@@ -81,7 +99,63 @@ public class Archive {
         this(policy,mapper,dbProvider.getIfAvailable());
     }
     public Archive(Policy policy,ObjectMapper mapper){this(policy,mapper,(DatabaseStore)null);}
-    public Archive(Policy policy,ObjectMapper mapper,DatabaseStore db){data=policy.data;store=new JsonStore(mapper);this.db=db;}
+    public Archive(Policy policy,ObjectMapper mapper,DatabaseStore db){data=policy.data;this.mapper=mapper;store=new JsonStore(mapper);this.db=db;}
+
+    public static String prKey(Pull pull) {
+        return pull.key();
+    }
+
+    public static String prKey(Record r) {
+        return prKey(r.platform(), r.gitlabOrigin(), r.repository(), r.number());
+    }
+
+    public static String prKey(String platform, String gitlabOrigin, String repository, int number) {
+        String repo = repository == null ? "" : repository.toLowerCase(Locale.ROOT);
+        if (Platform.GITLAB.name().equals(platform)) {
+            if (gitlabOrigin != null && !gitlabOrigin.isBlank()) return "gitlab@" + gitlabOrigin + "|" + repo + "!" + number;
+            return "gitlab:" + repo + "!" + number;
+        }
+        return repo + "#" + number;
+    }
+
+    private Path prStatesFile() { return data.resolve("pr-states.json"); }
+
+    private Map<String,String> readFilePrStates() throws IOException {
+        Path file = prStatesFile();
+        if (!Files.exists(file)) return new LinkedHashMap<>();
+        return new LinkedHashMap<>(mapper.readValue(file.toFile(), PR_STATE_MAP));
+    }
+
+    public synchronized void setPrState(Pull pull, boolean closed) throws IOException {
+        setPrState(prKey(pull), closed);
+    }
+
+    public synchronized void setPrState(String key, boolean closed) throws IOException {
+        String next = closed ? "CLOSED" : "OPEN";
+        if (db != null) {
+            db.setPrState(key, next);
+            return;
+        }
+        Map<String,String> states = readFilePrStates();
+        if (!next.equals(states.get(key))) {
+            states.put(key, next);
+            store.write(prStatesFile(), states);
+        }
+        if (index != null) index.setPrState(key, next);
+    }
+
+    public synchronized Map<String,String> prStates() throws IOException {
+        if (db != null) return Map.copyOf(db.loadPrStates());
+        return Map.copyOf(readFilePrStates());
+    }
+
+    public synchronized String resolvePrState(Record r) throws IOException {
+        if (r == null) return "OPEN";
+        String key = prKey(r);
+        if (db != null) return db.loadPrState(key).orElse(r.prState());
+        String stored = readFilePrStates().get(key);
+        return stored != null ? stored : r.prState();
+    }
     private Path session(Pull p){
         if (p.gitlabOrigin()!=null)
             return data.resolve("sessions-gitlab-scoped").resolve(p.instanceId()).resolve(p.repository()).resolve(p.number()+".json");
@@ -127,6 +201,7 @@ public class Archive {
     private RecordIndex index() throws IOException {
         if (index != null) return index;
         var loaded = new RecordIndex();
+        loaded.setPrStates(readFilePrStates());
         Path folder = data.resolve("reviews");
         if (Files.isDirectory(folder)) {
             try (var stream = Files.newDirectoryStream(folder, "*.json")) {

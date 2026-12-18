@@ -113,6 +113,7 @@ public class ReviewService {
         Pull pull=job;
         Archive.Session session=null;
         String reviewedSource=null,reviewedTarget=null;
+        boolean prClosed=false;
         NotificationSettings notification=settings.notificationSnapshot();
         WebhookNotificationSettings webhookNotification=settings.webhookNotificationSnapshot();
         Deadlines deadlines=new Deadlines(Thread.currentThread(),policy.seconds*1000L);
@@ -120,6 +121,7 @@ public class ReviewService {
         try {
             PlatformClient.Info info=awaitDiffInfo(job,active,expired);
             pull=info.pull();
+            prClosed=!info.open();
             reviewedSource=info.sourceBranch();
             reviewedTarget=info.targetBranch();
             session=archive.load(pull);
@@ -224,6 +226,8 @@ public class ReviewService {
             else {
                 try {
                     PlatformClient.Info info=platform.info(pull);
+                    prClosed=!info.open();
+                    archive.setPrState(info.pull(),prClosed);
                     if(reviewedSource==null)reviewedSource=info.sourceBranch();
                     if(reviewedTarget==null)reviewedTarget=info.targetBranch();
                     if(eligible(info) && info.pull().head().equals(pull.head()) && active.getAsBoolean()
@@ -240,12 +244,19 @@ public class ReviewService {
             }
         } finally {
             deadlines.finish();
+            if("CANCELLED".equals(status)) {
+                if(session!=null) {
+                    try { archive.save(pull,session); }
+                    catch(java.io.IOException e){throw new IllegalStateException("评审状态保存失败");}
+                }
+                return;
+            }
             long duration=Duration.between(start,Instant.now()).toMillis();
             List<Archive.Issue> issues=notices.stream().map(Notice::issue).toList();
             var record=new Archive.Record(UUID.randomUUID().toString(),pull.repository(),pull.number(),pull.head(),status,
                 start.toString(),duration,calls.get(),issues.size(),failure,List.copyOf(issues),List.copyOf(discarded),
                 ruleStats,subagentMetrics,pull.platform().name(),pull.gitlabOrigin(),reviewedSource,reviewedTarget,
-                verified==null?List.of():verified.records());
+                verified==null?List.of():verified.records(),prClosed?"CLOSED":"OPEN");
             String bodyText=notificationText(pull,status,failure,notices);
             WebhookNotificationPayload webhookPayload=webhookNotification!=null && webhookNotification.enabled()
                 ? webhookPayload(pull,record,notices,bodyText,webhookNotification.includeEvidence()) : null;
@@ -259,6 +270,7 @@ public class ReviewService {
         while(true) {
             check(active,expired);
             var info=platform.info(pull);
+            archive.setPrState(info.pull(),!info.open());
             if(!eligible(info))throw new Cancelled();
             if(info.base()!=null)return info;
             long remainingMs=TimeUnit.NANOSECONDS.toMillis(waitDeadline-System.nanoTime());
@@ -269,6 +281,7 @@ public class ReviewService {
     }
     private void assertOpen(Pull p,String targetBranch,BooleanSupplier active,AtomicBoolean expired)throws Exception {
         check(active,expired);var info=platform.info(p);
+        archive.setPrState(info.pull(),!info.open());
         check(active,expired);
         if(!eligible(info)||!info.pull().head().equals(p.head())||!Objects.equals(targetBranch,info.targetBranch()))throw new Cancelled();
     }

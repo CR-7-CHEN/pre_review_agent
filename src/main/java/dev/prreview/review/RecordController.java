@@ -46,10 +46,14 @@ public class RecordController {
 
     @GetMapping("/api/admin/reviews/{id}")
     public ResponseEntity<Archive.Record> detail(@PathVariable String id) throws IOException {
-        return ResponseEntity.of(archive.record(id).map(r -> new Archive.Record(r.id(), r.repository(),
+        var found = archive.record(id);
+        if (found.isEmpty()) return ResponseEntity.notFound().build();
+        var r = found.get();
+        String prState = archive.resolvePrState(r);
+        return ResponseEntity.ok(new Archive.Record(r.id(), r.repository(),
             r.number(), r.head(), r.status(), r.startedAt(), r.durationMs(), r.modelCalls(), r.findingCount(),
             r.failure(), r.findings(), r.discarded(), r.ruleStats(), r.subagents(), r.platform(),
-            r.gitlabOrigin(), r.sourceBranch(), r.targetBranch())));
+            r.gitlabOrigin(), r.sourceBranch(), r.targetBranch(), List.of(), prState));
     }
 
     @GetMapping("/api/admin/reviews/{id}/verifications/{index}")
