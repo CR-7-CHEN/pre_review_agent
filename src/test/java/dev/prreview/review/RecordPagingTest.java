@@ -44,4 +44,22 @@ class RecordPagingTest {
         assertThatThrownBy(()->controller.list(1,0)).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(()->controller.list(1,51)).isInstanceOf(ResponseStatusException.class);
     }
+    @Test void hidesCancelledRecordsAndTracksPrOpenClosedState()throws Exception {
+        String cancelledId=UUID.randomUUID().toString();
+        archive.record(new Archive.Record(cancelledId,"owner/repo",99,"b".repeat(40),"CANCELLED",
+            "2026-11-02T00:00:00Z",100,0,0,"已取消",List.of(),List.of()));
+        var page=controller.list(1,10);
+        assertThat(page).containsEntry("total",23);
+        assertThat(items(page)).noneMatch(r->cancelledId.equals(r.get("id")));
+        assertThat(items(page).get(0)).containsEntry("prState","OPEN");
+
+        String latestId=(String)items(page).get(0).get("id");
+        archive.setPrState("owner/repo",22,true);
+        assertThat(items(controller.list(1,10)).get(0)).containsEntry("prState","CLOSED");
+        assertThat(controller.detail(latestId).getBody().prState()).isEqualTo("CLOSED");
+
+        archive.setPrState("owner/repo",22,false);
+        assertThat(items(controller.list(1,10)).get(0)).containsEntry("prState","OPEN");
+        assertThat(controller.detail(latestId).getBody().prState()).isEqualTo("OPEN");
+    }
 }

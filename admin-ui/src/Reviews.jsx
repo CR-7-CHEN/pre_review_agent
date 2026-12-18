@@ -4,22 +4,38 @@ import { Load, Panel, useLoad } from './common.jsx';
 import {
   isLineLevel,
   location,
+  prStateLabel,
   ruleLabel,
   severityCounts,
   sortFindings,
 } from './findings.js';
 const PAGE_SIZE = 10;
-const labels = { SUCCESS: '评审完成', FAILED: '评审失败', CANCELLED: '已取消' };
+const labels = { SUCCESS: '评审完成', FAILED: '评审失败' };
 const statusClass = {
   SUCCESS: 'success',
   FAILED: 'danger',
-  CANCELLED: 'muted',
 };
 function State({ status }) {
   return (
     <span className={'state ' + (statusClass[status] || 'muted')}>
       <i />
       {labels[status] || status}
+    </span>
+  );
+}
+function PrState({ prState }) {
+  const closed = prState === 'CLOSED';
+  return (
+    <span className={'pr-state ' + (closed ? 'closed' : 'open')}>
+      {prStateLabel(prState)}
+    </span>
+  );
+}
+function StateGroup({ status, prState }) {
+  return (
+    <span className="state-group">
+      <State status={status} />
+      <PrState prState={prState} />
     </span>
   );
 }
@@ -57,7 +73,7 @@ function Details({ api, id }) {
               <b>
                 {r.repository} #{r.number}
               </b>
-              <State status={r.status} />
+              <StateGroup status={r.status} prState={r.prState} />
             </div>
             <dl className="detail-meta">
               <div>
@@ -168,8 +184,8 @@ export default function Reviews({ api }) {
     {
       title: '状态',
       dataIndex: 'status',
-      width: 120,
-      render: (s) => <State status={s} />,
+      width: 185,
+      render: (s, r) => <StateGroup status={s} prState={r.prState} />,
     },
     { title: '意见', dataIndex: 'findingCount', width: 65 },
     {
@@ -207,7 +223,7 @@ export default function Reviews({ api }) {
             dataSource={data.items}
             loading={!!state.loading}
             columns={columns}
-            scroll={{ x: 923 }}
+            scroll={{ x: 988 }}
             size="middle"
             pagination={{
               current: page,

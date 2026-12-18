@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   location,
+  prStateLabel,
   ruleLabel,
   severityCounts,
   sortFindings,
@@ -49,4 +50,10 @@ test('位置：行级显示文件:行号，PR 级显示涉及文件，没有文�
 test('规则编号附带中文名称，未知编号原样显示', () => {
   assert.equal(ruleLabel('R2'), 'R2 硬编码密钥');
   assert.equal(ruleLabel('R9'), 'R9');
+});
+
+test('PR 关闭状态文案映射：CLOSED 显示 PR已关闭，其余显示 PR未关闭', () => {
+  assert.equal(prStateLabel('OPEN'), 'PR未关闭');
+  assert.equal(prStateLabel('CLOSED'), 'PR已关闭');
+  assert.equal(prStateLabel(undefined), 'PR未关闭');
 });

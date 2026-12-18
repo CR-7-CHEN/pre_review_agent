@@ -74,12 +74,15 @@ public class ReviewService {
         List<String> discarded=new ArrayList<>();
         Pull pull=job;
         Archive.Session session=null;
+        boolean prClosed=false;
         NotificationSettings notification=settings.notificationSnapshot();
         Thread current=Thread.currentThread();
         ScheduledFuture<?> timer=TIMERS.schedule(()->{expired.set(true);current.interrupt();},policy.seconds,TimeUnit.SECONDS);
         try {
             check(active,expired);
             PlatformClient.Info info=platform.info(job);
+            prClosed=!info.open();
+            archive.setPrState(info.pull().repository(),info.pull().number(),prClosed);
             if(!eligible(info))throw new Cancelled();
             pull=info.pull();
             session=archive.load(pull);
@@ -136,6 +139,8 @@ public class ReviewService {
             else {
                 try {
                     PlatformClient.Info info=platform.info(pull);
+                    prClosed=!info.open();
+                    archive.setPrState(pull.repository(),pull.number(),prClosed);
                     if(info.open()) {
                         if(session==null)session=archive.load(pull);
                         Map<String,Long> comments=platform.comments(pull);
@@ -150,16 +155,25 @@ public class ReviewService {
             }
         } finally {
             timer.cancel(false);Thread.interrupted();
-            long duration=Duration.between(start,Instant.now()).toMillis();
-            List<Archive.Issue> issues=notices.stream().map(Notice::issue).toList();
-            var record=new Archive.Record(UUID.randomUUID().toString(),pull.repository(),pull.number(),pull.head(),status,
-                start.toString(),duration,calls.get(),issues.size(),failure,List.copyOf(issues),List.copyOf(discarded));
-            try { ledger.commit(pull,session,record,notification,statusLabel(status),notificationText(pull,status,failure,notices)); }
-            catch(java.io.IOException e){throw new IllegalStateException("评审结果保存失败");}
+            if("CANCELLED".equals(status)) {
+                if(session!=null) {
+                    try { archive.save(pull,session); }
+                    catch(java.io.IOException ignored) {}
+                }
+            } else {
+                long duration=Duration.between(start,Instant.now()).toMillis();
+                List<Archive.Issue> issues=notices.stream().map(Notice::issue).toList();
+                var record=new Archive.Record(UUID.randomUUID().toString(),pull.repository(),pull.number(),pull.head(),status,
+                    start.toString(),duration,calls.get(),issues.size(),failure,List.copyOf(issues),List.copyOf(discarded),
+                    prClosed?"CLOSED":"OPEN");
+                try { ledger.commit(pull,session,record,notification,statusLabel(status),notificationText(pull,status,failure,notices)); }
+                catch(java.io.IOException e){throw new IllegalStateException("评审结果保存失败");}
+            }
         }
     }
     private void assertOpen(Pull p,BooleanSupplier active,AtomicBoolean expired)throws Exception {
         check(active,expired);var info=platform.info(p);
+        archive.setPrState(p.repository(),p.number(),!info.open());
         if(!eligible(info))throw new Cancelled();
     }
     private static void check(BooleanSupplier active,AtomicBoolean expired) {

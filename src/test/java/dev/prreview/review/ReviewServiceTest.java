@@ -103,9 +103,14 @@ class ReviewServiceTest {
     @Test void closedAndModelFailureAreRecordedAndFailureNotificationSurvivesGitHubFailure()throws Exception {
         platform.open=false;service.review(platform.pull,()->true);
         assertThat(engineCalls.get()).isZero();assertThat(platform.summary).isEmpty();assertThat(messages).isEmpty();
+        assertThat(archive.list()).isEmpty();
+        assertThat(archive.prStates()).containsEntry("owner/repo#3","CLOSED");
         platform.open=true;platform.fail=true;service.review(platform.pull,()->true);
         assertThat(messages).hasSize(1);assertThat(messages.get(0)).contains("评审失败").doesNotContain("FAILED");
-        assertThat(archive.list()).anySatisfy(r->assertThat(r.status()).isEqualTo("FAILED"));
+        assertThat(archive.list()).singleElement().satisfies(r->{
+            assertThat(r.status()).isEqualTo("FAILED");
+            assertThat(r.prState()).isEqualTo("OPEN");
+        });
     }
     @Test void repositoryRemovedFromWhitelistCancelsWithoutCommentsOrNotifications()throws Exception {
         full=List.of(file(2));response=new Findings(lines(2),List.of());
@@ -115,7 +120,7 @@ class ReviewServiceTest {
         when(settings.repositories()).thenReturn(Set.of("owner/repo"),Set.of());
         service.review(platform.pull,()->true);
         assertThat(engineCalls.get()).isEqualTo(1);assertThat(platform.lines).isEmpty();assertThat(platform.summary).isEmpty();assertThat(messages).isEmpty();
-        assertThat(archive.list()).hasSize(2).allSatisfy(r->assertThat(r.status()).isEqualTo("CANCELLED"));
+        assertThat(archive.list()).isEmpty();
     }
     static class FakePlatform implements PlatformClient {
         Pull pull=new Pull("owner/repo",3,"a".repeat(40));

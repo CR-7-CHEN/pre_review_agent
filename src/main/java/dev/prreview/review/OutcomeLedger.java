@@ -51,7 +51,7 @@ public final class OutcomeLedger {
             catch(NotificationException e) {
                 archive.record(new Archive.Record(record.id(),record.repository(),record.number(),record.head(),record.status(),
                     record.startedAt(),record.durationMs(),record.modelCalls(),record.findingCount(),
-                    (record.failure().isEmpty()?"":record.failure()+"；")+"通知未送达："+e.getMessage(),record.findings(),record.discarded()));
+                    (record.failure().isEmpty()?"":record.failure()+"；")+"通知未送达："+e.getMessage(),record.findings(),record.discarded(),record.prState()));
             }
         }
         Files.deleteIfExists(folder.resolve(record.id()+".json"));

@@ -33,3 +33,6 @@ export function severityCounts(findings) {
     count: findings.filter((f) => f.severity === severity).length,
   })).filter((c) => c.count > 0);
 }
+export function prStateLabel(prState) {
+  return prState === 'CLOSED' ? 'PR已关闭' : 'PR未关闭';
+}

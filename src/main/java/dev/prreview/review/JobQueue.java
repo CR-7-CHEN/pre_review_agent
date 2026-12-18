@@ -50,6 +50,7 @@ public class JobQueue {
         byte[] previous=mapper.writeValueAsBytes(state);
         state.accept(delivery,pull,closed,System.currentTimeMillis());
         try{persist();}catch(IOException e){state=mapper.readValue(previous,QueueState.class);storageFailed();throw e;}
+        archive.setPrState(pull.repository(),pull.number(),closed);
     }
     public boolean healthy(){return !stopping&&!storageFailed;}
     private synchronized boolean active(Pull pull){return state.active(pull);}

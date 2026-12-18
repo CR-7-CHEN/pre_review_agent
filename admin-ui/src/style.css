@@ -291,6 +291,31 @@ header {
   white-space: nowrap;
   font-size: 12px;
 }
+.state-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pr-state {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #465058;
+  background: #20252a;
+}
+.pr-state.open {
+  color: #86bfae;
+  border-color: rgba(134, 191, 174, 0.45);
+}
+.pr-state.closed {
+  color: #a4adb3;
+  border-color: #465058;
+}
 .channels {
   display: flex;
   flex-wrap: wrap;
