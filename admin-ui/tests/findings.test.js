@@ -20,11 +20,14 @@ test('评审与复查分页传递筛选条件，复查可以限定到单次评�
   assert.deepEqual(Object.fromEntries(reviews.searchParams), {
     page: '3', size: '10', status: 'PARTIAL', keyword: 'fix/+ #7',
   });
-  const checks = url('verifications', { ...filters, status: 'REJECTED', reviewId: 'a-1' });
+  const checks = url('verifications', { ...filters, status: 'REJECTED', reviewId: 'a-1', sync: true });
   assert.equal(checks.pathname, '/api/admin/verifications');
   assert.equal(checks.searchParams.get('reviewId'), 'a-1');
   assert.equal(checks.searchParams.get('status'), 'REJECTED');
   assert.equal(checks.searchParams.get('page'), '3');
+  assert.equal(checks.searchParams.get('sync'), null);
+  const syncedReviews = url('reviews', { ...filters, sync: true });
+  assert.equal(syncedReviews.searchParams.get('sync'), 'true');
 });
 
 const line = (severity, path, n, rule = 'R1') => ({ severity, rule, path, line: n, problem: 'p' });

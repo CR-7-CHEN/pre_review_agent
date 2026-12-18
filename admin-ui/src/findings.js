@@ -89,8 +89,9 @@ export function formatReviewTime(value) {
   return `${year}-${month}-${day} ${hour}:${minute}`;
 }
 
-export function recordPath(kind, { page, size, status, keyword, reviewId }) {
+export function recordPath(kind, { page, size, status, keyword, reviewId, sync }) {
   const params = new URLSearchParams({ page, size, status, keyword: keyword.trim() });
   if (reviewId) params.set('reviewId', reviewId);
+  if (sync && kind === 'reviews') params.set('sync', 'true');
   return '/api/admin/' + kind + '?' + params;
 }
