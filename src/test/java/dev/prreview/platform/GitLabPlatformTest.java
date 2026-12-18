@@ -153,7 +153,7 @@ class GitLabPlatformTest {
         for(String origin:Arrays.asList("https://previous.invalid",null)){
             service.review(new Pull(Platform.GITLAB,"same/app",8,"a".repeat(40),origin),()->true);
         }
-        assertThat(archive.list()).hasSize(2).allSatisfy(record->assertThat(record.status()).isEqualTo("CANCELLED"));
+        assertThat(archive.list()).isEmpty();
         assertThat(calls).isEmpty();
         verifyNoInteractions(sources,engine);
     }

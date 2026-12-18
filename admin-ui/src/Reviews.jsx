@@ -7,6 +7,7 @@ import {
   isLineLevel,
   location,
   prLabel,
+  prStateLabel,
   repositoryLabel,
   ruleLabel,
   severityCounts,
@@ -21,20 +22,17 @@ const labels = {
   SUCCESS: '评审完成',
   PARTIAL: '部分完成',
   FAILED: '评审失败',
-  CANCELLED: '已取消',
 };
 const statusClass = {
   SUCCESS: 'success',
   PARTIAL: 'warning',
   FAILED: 'danger',
-  CANCELLED: 'muted',
 };
 const FILTERS = [
   { key: 'ALL', label: '全部' },
   { key: 'SUCCESS', label: '评审完成' },
   { key: 'PARTIAL', label: '部分完成' },
   { key: 'FAILED', label: '评审失败' },
-  { key: 'CANCELLED', label: '已取消' },
 ];
 
 function State({ status }) {
@@ -42,6 +40,24 @@ function State({ status }) {
     <StatusPill tone={statusClass[status] || 'muted'}>
       {labels[status] || status}
     </StatusPill>
+  );
+}
+
+function PrState({ prState }) {
+  const closed = prState === 'CLOSED';
+  return (
+    <span className={'pr-state ' + (closed ? 'closed' : 'open')}>
+      {prStateLabel(prState)}
+    </span>
+  );
+}
+
+function StateGroup({ status, prState }) {
+  return (
+    <span className="state-group">
+      <State status={status} />
+      <PrState prState={prState} />
+    </span>
   );
 }
 
@@ -87,7 +103,7 @@ function Details({ api, id }) {
           <>
             <div className="detail-title">
               <b>{prLabel(r)}</b>
-              <State status={r.status} />
+              <StateGroup status={r.status} prState={r.prState} />
             </div>
             <dl className="detail-meta">
               {branchFlow(r) && (
@@ -219,7 +235,7 @@ export default function Reviews({ api }) {
     {
       title: '仓库 / PR·MR',
       key: 'repository',
-      width: '27%',
+      width: '21%',
       render: (_, r) => (
         <Button
           type="link"
@@ -247,9 +263,9 @@ export default function Reviews({ api }) {
     {
       title: '状态',
       dataIndex: 'status',
-      width: '10%',
+      width: '16%',
       align: 'center',
-      render: (s) => <State status={s} />,
+      render: (s, r) => <StateGroup status={s} prState={r.prState} />,
     },
     {
       title: '提交',

@@ -145,7 +145,10 @@ public class DatabaseStore {
             "discarded_json, rule_stats_json, subagents_json FROM review_records WHERE id = ?",
             (rs, i) -> readRecordRow(rs, loadVerificationsFor(id)),
             id);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        if (rows.isEmpty()) return Optional.empty();
+        Archive.Record r = rows.get(0);
+        String prState = loadPrState(Archive.prKey(r)).orElse(r.prState());
+        return Optional.of(r.withPrState(prState));
     }
 
     public Optional<Verification> findVerification(String reviewId, int index) {
@@ -166,19 +169,21 @@ public class DatabaseStore {
                 Verification v = readJson(rs.getString(2), Verification.class);
                 allVerifications.computeIfAbsent(reviewId, k -> new ArrayList<>()).add(v);
             });
+        Map<String, String> states = loadPrStates();
         return jdbc.query(
             "SELECT id, platform, gitlab_origin, repository, pr_number, head_sha, source_branch, target_branch, " +
             "status, started_at, duration_ms, model_calls, finding_count, failure_text, findings_json, " +
             "discarded_json, rule_stats_json, subagents_json FROM review_records ORDER BY started_at_ms DESC, id ASC",
             (rs, i) -> {
                 String id = rs.getString("id");
-                return readRecordRow(rs, allVerifications.getOrDefault(id, List.of()));
+                Archive.Record r = readRecordRow(rs, allVerifications.getOrDefault(id, List.of()));
+                return r.withPrState(states.getOrDefault(Archive.prKey(r), r.prState()));
             });
     }
 
     public Map<String, Object> pageReviews(int page, int size, String status, String keyword) {
         String query = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
-        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        StringBuilder where = new StringBuilder(" WHERE status <> 'CANCELLED'");
         List<Object> params = new ArrayList<>();
         if (status != null && !"ALL".equals(status)) {
             where.append(" AND status = ?");
@@ -198,11 +203,21 @@ public class DatabaseStore {
         List<Object> pageParams = new ArrayList<>(params);
         pageParams.add(size);
         pageParams.add((page - 1) * size);
+        Map<String, String> prStates = loadPrStates();
         List<Map<String, Object>> items = jdbc.query(
             "SELECT id, platform, gitlab_origin, repository, pr_number, head_sha, source_branch, target_branch, " +
             "status, started_at, duration_ms, model_calls, finding_count, failure_text, verification_count " +
             "FROM review_records" + where + " ORDER BY started_at_ms DESC, id ASC LIMIT ? OFFSET ?",
-            (rs, i) -> readReviewHeader(rs),
+            (rs, i) -> {
+                Map<String, Object> item = readReviewHeader(rs);
+                String key = Archive.prKey(
+                    rs.getString("platform"),
+                    rs.getString("gitlab_origin"),
+                    rs.getString("repository"),
+                    rs.getInt("pr_number"));
+                item.put("prState", prStates.getOrDefault(key, "OPEN"));
+                return item;
+            },
             pageParams.toArray());
 
         return Map.of("items", items, "total", total, "page", page, "size", size, "counts", Map.of());
@@ -480,12 +495,36 @@ public class DatabaseStore {
         return new HashSet<>(rows);
     }
 
+    // ---- PR Open/Closed States ----
+
+    public void setPrState(String prKey, String prState) {
+        String safeKey = normalizeKey(prKey, 255);
+        String state = "CLOSED".equals(prState) ? "CLOSED" : "OPEN";
+        tx.executeWithoutResult(status -> upsertRow(
+            () -> jdbc.update("UPDATE pr_states SET pr_state = ? WHERE pr_key = ?", state, safeKey),
+            () -> jdbc.update("INSERT INTO pr_states (pr_key, pr_state) VALUES (?,?)", safeKey, state)));
+    }
+
+    public Optional<String> loadPrState(String prKey) {
+        String safeKey = normalizeKey(prKey, 255);
+        List<String> rows = jdbc.query("SELECT pr_state FROM pr_states WHERE pr_key = ?", (rs, i) -> rs.getString(1), safeKey);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public Map<String, String> loadPrStates() {
+        Map<String, String> result = new LinkedHashMap<>();
+        jdbc.query("SELECT pr_key, pr_state FROM pr_states", rs -> {
+            result.put(rs.getString(1), rs.getString(2));
+        });
+        return result;
+    }
+
     // ---- Row counts summary (for diagnostics & migration verification) ----
 
     public Map<String, Integer> tableCounts() {
         Map<String, Integer> result = new LinkedHashMap<>();
         for (String table : List.of("app_settings", "review_records", "review_verifications", "review_rule_stats",
-                "pr_sessions", "review_rules", "job_queue_state", "notification_outbox", "agent_states")) {
+                "pr_sessions", "pr_states", "review_rules", "job_queue_state", "notification_outbox", "agent_states")) {
             Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
             result.put(table, c == null ? 0 : c);
         }

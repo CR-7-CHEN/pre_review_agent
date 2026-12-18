@@ -5,6 +5,7 @@ import {
   recordPath,
   location,
   prLabel,
+  prStateLabel,
   ruleLabel,
   severityCounts,
   sortFindings,
@@ -100,4 +101,11 @@ test('分支流向：同时存在源分支与目标分支时显示箭头，兼�
   assert.equal(branchFlow({ sourceBranch: 'feature/only' }), 'feature/only');
   assert.equal(branchFlow({ targetBranch: 'main' }), 'main');
   assert.equal(branchFlow({}), '');
+});
+
+test('PR 状态文案：CLOSED 显示 PR已关闭，其余情况显示 PR未关闭', () => {
+  assert.equal(prStateLabel('CLOSED'), 'PR已关闭');
+  assert.equal(prStateLabel('OPEN'), 'PR未关闭');
+  assert.equal(prStateLabel(undefined), 'PR未关闭');
+  assert.equal(prStateLabel(null), 'PR未关闭');
 });

@@ -120,4 +120,33 @@ class RecordPagingTest {
         assertThat(detail.sourceBranch()).isEqualTo("feature/login");
         assertThat(detail.targetBranch()).isEqualTo("main");
     }
+    @Test void cancelledRecordsAreExcludedAndPrStateReflectsOpenAndClosed()throws Exception {
+        String okId=UUID.randomUUID().toString();
+        String cancelledId=UUID.randomUUID().toString();
+        archive.record(new Archive.Record(okId,"owner/repo",108,"c".repeat(40),"SUCCESS",
+            Instant.parse("2026-12-02T00:00:00Z").toString(),900,2,0,"",List.of(),List.of(),
+            Map.of(),List.of(),"GITHUB",null,"feat/a","main"));
+        archive.record(new Archive.Record(cancelledId,"owner/repo",108,"d".repeat(40),"CANCELLED",
+            Instant.parse("2026-12-02T00:01:00Z").toString(),100,0,0,"PR 已关闭",List.of(),List.of(),
+            Map.of(),List.of(),"GITHUB",null,"feat/a","main"));
+
+        var allPage=controller.list(1,10,"ALL","108");
+        assertThat(allPage).containsEntry("total",1);
+        assertThat(items(allPage)).singleElement().satisfies(row->{
+            assertThat(row).containsEntry("id",okId).containsEntry("prState","OPEN");
+        });
+        assertThat(controller.list(1,10,"CANCELLED","")).containsEntry("total",0);
+        assertThat(controller.detail(okId).getBody().prState()).isEqualTo("OPEN");
+
+        var pull=new Pull(dev.prreview.platform.Platform.GITHUB,"owner/repo",108,"d".repeat(40));
+        archive.setPrState(pull,true);
+        assertThat(items(controller.list(1,10,"ALL","108"))).singleElement().satisfies(row->
+            assertThat(row).containsEntry("prState","CLOSED"));
+        assertThat(controller.detail(okId).getBody().prState()).isEqualTo("CLOSED");
+
+        archive.setPrState(pull,false);
+        assertThat(items(controller.list(1,10,"ALL","108"))).singleElement().satisfies(row->
+            assertThat(row).containsEntry("prState","OPEN"));
+        assertThat(controller.detail(okId).getBody().prState()).isEqualTo("OPEN");
+    }
 }

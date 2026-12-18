@@ -41,6 +41,7 @@ public final class DataDirectoryMigrator {
         int rules = migrateRules(dataDir, db);
         int reviews = migrateReviews(dataDir, db, mapper);
         int sessions = migrateSessions(dataDir, db);
+        migratePrStates(dataDir, db, mapper);
         int queue = migrateQueue(dataDir, db);
         int outbox = migrateOutbox(dataDir, db, mapper);
         int agentStates = migrateAgentStates(dataDir, db, mapper);
@@ -158,6 +159,17 @@ public final class DataDirectoryMigrator {
             count++;
         }
         return count;
+    }
+
+    private static void migratePrStates(Path dataDir, DatabaseStore db, ObjectMapper mapper) throws IOException {
+        Path file = dataDir.resolve("pr-states.json");
+        if (!Files.isRegularFile(file)) return;
+        Map<String, String> map = mapper.readValue(file.toFile(), new com.fasterxml.jackson.core.type.TypeReference<>() {});
+        for (var entry : map.entrySet()) {
+            if (entry.getKey() != null && !entry.getKey().isBlank() && db.loadPrState(entry.getKey()).isEmpty()) {
+                db.setPrState(entry.getKey(), entry.getValue());
+            }
+        }
     }
 
     private static int migrateQueue(Path dataDir, DatabaseStore db) throws IOException {

@@ -30,6 +30,9 @@ export function branchFlow(record) {
   if (src && dst) return `${src} → ${dst}`;
   return src || dst || '';
 }
+export function prStateLabel(prState) {
+  return prState === 'CLOSED' ? 'PR已关闭' : 'PR未关闭';
+}
 export function ruleLabel(rule) {
   if (typeof rule === 'string' && rule.startsWith('REPO:')) {
     return '仓库规则 ' + rule.slice(5);

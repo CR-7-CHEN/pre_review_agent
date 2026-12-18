@@ -79,9 +79,13 @@ class DatabaseStoreTest {
                 Instant.now().minus(40, ChronoUnit.DAYS).toString(), 800, 1, 0, "超时",
                 List.of(), List.of(), Map.of("R1", new FindingFilter.RuleStat(2, 1)),
                 List.of(), "GITHUB", null, "fix/old", "main", List.of());
+            var rCancelled = new Archive.Record(UUID.randomUUID().toString(), "owner/api", 12, "c".repeat(40), "CANCELLED",
+                Instant.now().toString(), 100, 0, 0, "已取消",
+                List.of(), List.of(), Map.of(), List.of(), "GITHUB", null, "feat/mysql", "main", List.of());
 
             archive.record(rRecent);
             archive.record(rOld);
+            archive.record(rCancelled);
 
             assertThat(archive.record(recentId)).isPresent().get().satisfies(r -> {
                 assertThat(r.sourceBranch()).isEqualTo("feat/mysql");
@@ -91,6 +95,8 @@ class DatabaseStoreTest {
             assertThat(archive.verification(recentId, 0)).isPresent().get().satisfies(v -> assertThat(v.status()).isEqualTo(Verification.Status.CONFIRMED));
             assertThat(archive.verification(recentId, 1)).isPresent().get().satisfies(v -> assertThat(v.status()).isEqualTo(Verification.Status.REJECTED));
 
+            var allBeforePrune = controller.list(1, 10, "ALL", "");
+            assertThat(allBeforePrune.get("total")).isEqualTo(2);
             var reviewPage = controller.list(1, 10, "SUCCESS", "feat/mysql");
             assertThat(reviewPage.get("total")).isEqualTo(1);
             @SuppressWarnings("unchecked")
@@ -98,7 +104,15 @@ class DatabaseStoreTest {
             assertThat(reviewItems).singleElement().satisfies(item -> {
                 assertThat(item.get("id")).isEqualTo(recentId);
                 assertThat(item.get("verificationCount")).isEqualTo(2);
+                assertThat(item.get("prState")).isEqualTo("OPEN");
             });
+
+            Pull statePull = new Pull(Platform.GITHUB, "owner/api", 12, "a".repeat(40));
+            archive.setPrState(statePull, true);
+            @SuppressWarnings("unchecked")
+            var closedItems = (List<Map<String, Object>>) controller.list(1, 10, "SUCCESS", "feat/mysql").get("items");
+            assertThat(closedItems).singleElement().satisfies(item -> assertThat(item.get("prState")).isEqualTo("CLOSED"));
+            assertThat(controller.detail(recentId).getBody().prState()).isEqualTo("CLOSED");
 
             var verifPage = controller.verifications(1, 10, "CONFIRMED", "Auth.java", recentId);
             assertThat(verifPage.get("total")).isEqualTo(1);
@@ -184,6 +198,7 @@ class DatabaseStoreTest {
         fileArchive.record(rec);
 
         Pull pull = new Pull(Platform.GITHUB, "org/repo", 7, "c".repeat(40));
+        fileArchive.setPrState(pull, true);
         Archive.Session s = new Archive.Session();
         s.head = pull.head();
         s.summaryId = 42L;
@@ -226,7 +241,7 @@ class DatabaseStoreTest {
 
             var dbArchive = new Archive(new Policy(new MockEnvironment().withProperty("APP_DATA_DIR", dir.resolve("empty").toString())
                 .withProperty("GITHUB_TOKEN", "fixture").withProperty("GITHUB_WEBHOOK_SECRET", "fixture")), mapper, db);
-            assertThat(dbArchive.record(rid)).isPresent();
+            assertThat(dbArchive.record(rid)).isPresent().get().satisfies(r -> assertThat(r.prState()).isEqualTo("CLOSED"));
             assertThat(dbArchive.verification(rid, 0)).isPresent();
             assertThat(dbArchive.load(pull).summaryId).isEqualTo(42L);
 
