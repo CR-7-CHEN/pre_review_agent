@@ -11,8 +11,9 @@ export default function RecordTable({
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('ALL');
   const [keyword, setKeyword] = useState('');
+  const [sync, setSync] = useState(false);
   const state = useLoad(api, recordPath(kind, {
-    page, size: PAGE_SIZE, status, keyword, reviewId,
+    page, size: PAGE_SIZE, status, keyword, reviewId, sync,
   }));
   const { data } = state;
   const counts = data?.counts;
@@ -34,6 +35,7 @@ export default function RecordTable({
               aria-pressed={key === status}
               className={status === key ? 'filter-pill active' : 'filter-pill'}
               onClick={() => {
+                setSync(false);
                 setPage(1);
                 setStatus(key);
               }}
@@ -56,6 +58,7 @@ export default function RecordTable({
           placeholder={searchHint}
           value={keyword}
           onChange={(event) => {
+            setSync(false);
             setPage(1);
             setKeyword(event.target.value);
           }}
@@ -78,7 +81,10 @@ export default function RecordTable({
               showTotal: (total) => '共 ' + total + ' 条',
               showSizeChanger: false,
               hideOnSinglePage: false,
-              onChange: setPage,
+              onChange: (nextPage) => {
+                setSync(false);
+                setPage(nextPage);
+              },
             }}
             locale={{
               emptyText: (
@@ -99,7 +105,13 @@ export default function RecordTable({
     <Panel
       title={title}
       extra={
-        <Button onClick={state.refresh} loading={!!(state.loading || state.refreshing)}>
+        <Button
+          onClick={() => {
+            if (kind === 'reviews' && !sync) setSync(true);
+            else state.refresh();
+          }}
+          loading={!!(state.loading || state.refreshing)}
+        >
           刷新记录
         </Button>
       }
