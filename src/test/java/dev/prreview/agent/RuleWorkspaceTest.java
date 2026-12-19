@@ -8,7 +8,7 @@ class RuleWorkspaceTest {
     @TempDir Path dir;
     @Test void restartPreservesEditedRulesAndNextReadTakesEffect()throws Exception {
         var initial=new RuleWorkspace(dir);
-        assertThat(initial.read()).contains("R1","R6");
+        assertThat(initial.read()).contains("R1","R6","R7","R8","R9","R10");
         Path rule=dir.resolve("rules/skills/R1.md");
         Files.writeString(rule,"R1 自定义规则测试");
         assertThat(initial.read()).contains("R1 自定义规则测试");

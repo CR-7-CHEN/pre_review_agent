@@ -6,6 +6,10 @@ const RULE_NAMES = {
   R4: '不遵循风格或重复造轮子',
   R5: '缺少测试',
   R6: '多余功能或注释',
+  R7: '正确性与边界条件',
+  R8: '异常处理与可观测性',
+  R9: '并发、事务与资源管理',
+  R10: '性能与兼容性',
 };
 const rank = (severity) => {
   const i = SEVERITIES.indexOf(severity);

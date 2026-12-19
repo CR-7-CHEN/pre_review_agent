@@ -20,21 +20,21 @@ class RuleAdminTest {
         var rules=new RuleWorkspace(dir);
         var mvc=MockMvcBuilders.standaloneSetup(new RuleController(rules)).build();
         var url="/api/admin/rules";
-        mvc.perform(get(url)).andExpect(status().isOk()).andExpect(jsonPath("$[5].id").value("R6"));
+        mvc.perform(get(url)).andExpect(status().isOk()).andExpect(jsonPath("$[9].id").value("R10"));
         mvc.perform(post(url).contentType("application/json").content(body("内容 A")))
-            .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value("R7"));
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value("R11"));
         var snapshot=rules.snapshot();
         var update=json.writeValueAsString(Map.of("content","内容 B","previousContent","内容 A"));
-        mvc.perform(put(url+"/R7").contentType("application/json").content(update)).andExpect(status().isOk());
-        mvc.perform(put(url+"/R7").contentType("application/json").content(update)).andExpect(status().isConflict());
-        mvc.perform(delete(url+"/R7").contentType("application/json").content(json.writeValueAsString(Map.of("previousContent","内容 A"))))
+        mvc.perform(put(url+"/R11").contentType("application/json").content(update)).andExpect(status().isOk());
+        mvc.perform(put(url+"/R11").contentType("application/json").content(update)).andExpect(status().isConflict());
+        mvc.perform(delete(url+"/R11").contentType("application/json").content(json.writeValueAsString(Map.of("previousContent","内容 A"))))
             .andExpect(status().isConflict());
         assertThat(snapshot.prompt()).contains("内容 A").doesNotContain("内容 B");
         assertThat(rules.snapshot().prompt()).contains("内容 B").doesNotContain("内容 A");
-        mvc.perform(delete(url+"/R7").contentType("application/json").content(json.writeValueAsString(Map.of("previousContent","内容 B"))))
+        mvc.perform(delete(url+"/R11").contentType("application/json").content(json.writeValueAsString(Map.of("previousContent","内容 B"))))
             .andExpect(status().isOk());
-        assertThat(new RuleWorkspace(dir).snapshot().ruleIds()).doesNotContain("R7");
-        mvc.perform(post(url).contentType("application/json").content(body("下一条"))).andExpect(jsonPath("$.id").value("R8"));
+        assertThat(new RuleWorkspace(dir).snapshot().ruleIds()).doesNotContain("R11");
+        mvc.perform(post(url).contentType("application/json").content(body("下一条"))).andExpect(jsonPath("$.id").value("R12"));
         mvc.perform(post(url).contentType("application/json").content(body("   "))).andExpect(status().isBadRequest());
         mvc.perform(post(url).contentType("application/json").content(body("a".repeat(16001)))).andExpect(status().isBadRequest());
         mvc.perform(put(url+"/AGENTS.md").contentType("application/json").content(update)).andExpect(status().isBadRequest());
@@ -48,14 +48,14 @@ class RuleAdminTest {
         for (var entry:rules.list()) rules.delete(entry.id(),entry.content());
         var restarted=new RuleWorkspace(dir);
         assertThat(restarted.list()).isEmpty();
-        assertThat(restarted.create("新的业务规范").id()).isEqualTo("R7");
+        assertThat(restarted.create("新的业务规范").id()).isEqualTo("R11");
     }
 
     @Test void capsSavedRulesAtTwentyAndAllowsCreationAfterDeletingOne() throws Exception {
         var rules=new RuleWorkspace(dir);
         var mvc=MockMvcBuilders.standaloneSetup(new RuleController(rules)).build();
         var url="/api/admin/rules";
-        for (int i=7; i<20; i++) rules.create("规则 "+i);
+        for (int i=11; i<20; i++) rules.create("规则 "+i);
         mvc.perform(post(url).contentType("application/json").content(body("第 20 条")))
             .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value("R20"));
         mvc.perform(post(url).contentType("application/json").content(body("第 21 条")))

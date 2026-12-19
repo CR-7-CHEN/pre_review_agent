@@ -20,6 +20,7 @@ public class RuleWorkspace {
     private static final Pattern RULE_ID = Pattern.compile("R[1-9][0-9]{0,8}");
     private static final int MAX_LENGTH = 16000;
     private static final int MAX_RULES = 20;
+    private static final int DEFAULT_RULE_COUNT = 10;
     private static final String LEGACY_INSTRUCTIONS_HASH = "5b226d21d4520affd6141295f1656147481aa87e0d9f607b69f54952a4a28261";
     private final Path skills;
     private final Path subagents;
@@ -75,7 +76,7 @@ public class RuleWorkspace {
             atomicWrite(instructions, template("AGENTS.md"));
         }
         if (!Files.exists(sequence, LinkOption.NOFOLLOW_LINKS)) {
-            for (int i = 1; i <= 6; i++) {
+            for (int i = 1; i <= DEFAULT_RULE_COUNT; i++) {
                 String name = "R" + i + ".md";
                 Path file = skills.resolve(name);
                 if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) atomicWrite(file, template("skills/" + name));
@@ -96,7 +97,7 @@ public class RuleWorkspace {
         if (db.loadRule("META", "last_rule_id").isEmpty()) {
             var existingRules = db.listRules("RULE");
             if (existingRules.isEmpty()) {
-                for (int i = 1; i <= 6; i++) {
+                for (int i = 1; i <= DEFAULT_RULE_COUNT; i++) {
                     String id = "R" + i;
                     db.upsertRule("RULE", id, template("skills/" + id + ".md"));
                 }
@@ -255,7 +256,7 @@ public class RuleWorkspace {
     }
 
     private static int highestRuleNumber(List<String> ids) {
-        return ids.isEmpty() ? 6 : Math.max(6, Integer.parseInt(ids.get(ids.size()-1).substring(1)));
+        return ids.isEmpty() ? DEFAULT_RULE_COUNT : Math.max(DEFAULT_RULE_COUNT, Integer.parseInt(ids.get(ids.size()-1).substring(1)));
     }
 
     private Path ruleFile(String id) {

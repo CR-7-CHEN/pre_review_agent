@@ -71,7 +71,11 @@ test('位置：行级显示文件:行号，PR 级显示涉及文件，没有文�
 
 test('规则编号附带中文名称，仓库规则带前缀，未知编号原样显示', () => {
   assert.equal(ruleLabel('R2'), 'R2 硬编码密钥');
-  assert.equal(ruleLabel('R9'), 'R9');
+  assert.equal(ruleLabel('R7'), 'R7 正确性与边界条件');
+  assert.equal(ruleLabel('R8'), 'R8 异常处理与可观测性');
+  assert.equal(ruleLabel('R9'), 'R9 并发、事务与资源管理');
+  assert.equal(ruleLabel('R10'), 'R10 性能与兼容性');
+  assert.equal(ruleLabel('R11'), 'R11');
   assert.equal(ruleLabel('REPO:team-tx'), '仓库规则 team-tx');
 });
 

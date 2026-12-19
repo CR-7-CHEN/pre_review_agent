@@ -45,7 +45,7 @@ class DatabaseSpringIntegrationTest {
         var localSettings = new SettingsService(dataDir, masterKey, store);
         localSettings.saveGithub(new GithubInput("ghp_spring_boot_mig_1234", ""));
         var localRules = new RuleWorkspace(dataDir);
-        localRules.create("# R7 Spring 启动自动迁移规则\n测试规则");
+        localRules.create("# R11 Spring 启动自动迁移规则\n测试规则");
         var localArchive = new Archive(new Policy(new MockEnvironment()
             .withProperty("APP_DATA_DIR", dataDir.toString())
             .withProperty("GITHUB_TOKEN", "fixture")
@@ -77,7 +77,7 @@ class DatabaseSpringIntegrationTest {
         assertThat(db).isNotNull();
         assertThat(settings.githubToken()).isEqualTo("ghp_spring_boot_mig_1234");
         assertThat(archive.record(migratedReviewId)).isPresent();
-        assertThat(rules.list()).extracting(RuleWorkspace.Rule::id).contains("R1", "R6", "R7");
+        assertThat(rules.list()).extracting(RuleWorkspace.Rule::id).contains("R1", "R6", "R10", "R11");
         assertThat(db.tableCounts()).containsEntry("app_settings", 1).containsEntry("review_records", 1);
     }
 }

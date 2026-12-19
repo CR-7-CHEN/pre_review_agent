@@ -27,7 +27,7 @@ class SubagentReviewTest {
         Path code = Files.createDirectories(dir.resolve("code/src"));
         Files.writeString(code.resolve("App.java"), "class App {\n  String token = \"secret_value_12345\";\n}\n");
         var workspace = new RuleWorkspace(dir);
-        workspace.create("# R7 自定义接口规范\n\n检查接口返回值。");
+        workspace.create("# R11 自定义接口规范\n\n检查接口返回值。");
         var repoRules = RepoRuleLoader.load("owner/repo", Map.of(
             "tx-rule.md", "# 事务检查\n\n默认严重度：P1\n\n判为问题：缺少事务边界\n\n不判为问题：只读查询\n"
         ));
@@ -53,7 +53,7 @@ class SubagentReviewTest {
                         case "security" -> "{\"lineFindings\":[{\"path\":\"src/App.java\",\"line\":2,\"severity\":\"P0\",\"rule\":\"R2\",\"evidence\":\"String token = \\\"secret_value_12345\\\";\",\"suggestion\":\"移除硬编码密钥\"}],\"prFindings\":[]}";
                         case "testing" -> "{\"lineFindings\":[],\"prFindings\":[{\"severity\":\"P1\",\"rule\":\"R5\",\"files\":[\"src/App.java\"],\"reason\":\"新增类缺少单元测试\",\"suggestion\":\"补充 AppTest\"}]}";
                         case "team" -> "{\"lineFindings\":[{\"path\":\"src/App.java\",\"line\":1,\"severity\":\"P1\",\"rule\":\"REPO:tx-rule\",\"evidence\":\"class App {\",\"suggestion\":\"明确事务边界\"}],\"prFindings\":[]}";
-                        default -> "{\"lineFindings\":[{\"path\":\"src/App.java\",\"line\":1,\"severity\":\"P2\",\"rule\":\"R7\",\"evidence\":\"class App {\",\"suggestion\":\"补充接口返回值检查\"}],\"prFindings\":[]}";
+                        default -> "{\"lineFindings\":[{\"path\":\"src/App.java\",\"line\":1,\"severity\":\"P2\",\"rule\":\"R11\",\"evidence\":\"class App {\",\"suggestion\":\"补充接口返回值检查\"}],\"prFindings\":[]}";
                     };
                     return Flux.just(ChatResponse.builder().id(bucket).content(List.<ContentBlock>of(TextBlock.builder().text(json).build())).build());
                 });
@@ -65,14 +65,14 @@ class SubagentReviewTest {
             snapshot, changed, "owner/repo#1", Map.of(), 12, Duration.ofSeconds(8), totalCalls, new InMemoryAgentStateStore());
 
         assertThat(totalCalls.get()).isEqualTo(4);
-        assertThat(promptsBySubagent.get("security")).contains("[R2]").doesNotContain("[R5]", "[R1]", "[R7]", "[REPO:tx-rule]");
-        assertThat(promptsBySubagent.get("testing")).contains("[R5]").doesNotContain("[R2]", "[R1]", "[R7]", "[REPO:tx-rule]");
-        assertThat(promptsBySubagent.get("style")).contains("[R1]", "[R3]", "[R4]", "[R6]", "[R7]")
+        assertThat(promptsBySubagent.get("security")).contains("[R2]").doesNotContain("[R5]", "[R1]", "[R7]", "[R10]", "[R11]", "[REPO:tx-rule]");
+        assertThat(promptsBySubagent.get("testing")).contains("[R5]").doesNotContain("[R2]", "[R1]", "[R7]", "[R10]", "[R11]", "[REPO:tx-rule]");
+        assertThat(promptsBySubagent.get("style")).contains("[R1]", "[R3]", "[R4]", "[R6]", "[R7]", "[R8]", "[R9]", "[R10]", "[R11]")
             .doesNotContain("[R2]", "[R5]", "[REPO:tx-rule]", "缺少事务边界");
         assertThat(promptsBySubagent.get("team")).contains("[REPO:tx-rule]", "缺少事务边界", "不可信")
-            .doesNotContain("[R1]", "[R2]", "[R3]", "[R4]", "[R5]", "[R6]", "[R7]");
+            .doesNotContain("[R1]", "[R2]", "[R3]", "[R4]", "[R5]", "[R6]", "[R7]", "[R8]", "[R9]", "[R10]", "[R11]");
 
-        assertThat(run.findings().lineFindings()).extracting(LineFinding::rule).containsExactlyInAnyOrder("R2", "R7", "REPO:tx-rule");
+        assertThat(run.findings().lineFindings()).extracting(LineFinding::rule).containsExactlyInAnyOrder("R2", "R11", "REPO:tx-rule");
         assertThat(run.findings().prFindings()).extracting(PrFinding::rule).containsExactly("R5");
         assertThat(run.metrics()).extracting(SubagentReview.SubagentMetric::name).containsExactly("security", "testing", "style", "team");
         assertThat(run.metrics()).hasSize(4).allSatisfy(m -> {
