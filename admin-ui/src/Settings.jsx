@@ -642,9 +642,6 @@ export function WebhookNotificationForm({ api, initial, onSaved }) {
       <div className="switch-row">
         <div>
           <b>启用 Webhook 通知</b>
-          <p className="sub">
-            与邮件通知相互独立，可同时启用；开启后每次评审结束都会推送结构化 JSON（含 <code>results</code>、分支流向与 <code>headSha</code>）。
-          </p>
         </div>
         <Switch
           checked={Boolean(config.enabled)}
@@ -746,14 +743,6 @@ export function WebhookNotificationForm({ api, initial, onSaved }) {
         >
           推送内容包含问题代码证据行（默认关闭，关闭时仅推问题描述与修改建议）
         </Checkbox>
-      </div>
-      <div className="channel-note">
-        <b>推送载荷说明（适配人工确认后合并）</b>
-        <p>
-          包含 <code>platform</code>、<code>repository</code>、<code>prNumber</code>、<code>prUrl</code>、
-          <code>sourceBranch</code>、<code>targetBranch</code>、<code>headSha</code>、<code>status</code>、
-          <code>counts</code>、<code>results</code>（意见列表）与 <code>summaryText</code>。
-        </p>
       </div>
       <Buttons busy={op.busy} testText="发送测试通知" />
       <Note value={op.note} />

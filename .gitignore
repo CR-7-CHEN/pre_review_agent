@@ -3,6 +3,11 @@
 /admin-ui/dist/
 /data/
 /runtime/
+/backups/
+/releases/
+/nginx/
+/deploy/nginx-pr.conf
+*.env
 .env
 .env.*
 .idea/

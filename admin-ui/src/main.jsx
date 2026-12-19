@@ -490,7 +490,6 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
               >
                 <Panel
                   title="Webhook 通知（Grok Bot）"
-                  subtitle="独立于邮件通道：每次评审完成或失败后，向 Grok Bot 或自定义 Webhook 推送结构化评审结果（results、分支流向与 headSha）。"
                   badge={
                     <StatusPill tone={webhookReady ? 'success' : 'muted'}>
                       {webhookReady ? '已启用' : '未开启'}
@@ -510,7 +509,6 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
 
                 <Panel
                   title="邮件通知"
-                  subtitle="可选能力：配置 SMTP 后每次评审完成或失败会发送摘要邮件（不含证据代码行）；与 Webhook 通知相互独立。"
                   badge={
                     <StatusPill tone={emailReady ? 'success' : 'muted'}>
                       {emailReady ? '已启用' : '未配置'}

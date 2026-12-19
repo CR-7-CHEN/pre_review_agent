@@ -46,6 +46,8 @@ curl --fail --silent http://127.0.0.1:8080/health
 
 ## 3. 配置反向代理
 
+使用 `compose.ip.yaml` 部署到 `/pr/` 时，将 [子路径配置示例](../deploy/nginx-pr.conf.example) 复制到 `nginx/pr-location.conf`，在副本中把 `review.example.org` 全部替换为自己的域名。将副本引入现有的 HTTPS `server` 块。运行时配置放在 `runtime/app.env`，仅允许部署账号读取。
+
 参考 [Nginx 配置](../deploy/nginx.conf.example)。使用专用域名，替换域名与证书路径，在宿主机既有 Nginx 的 `http` 上下文中加入对应 server 块，检查后再加载：
 
 ```bash

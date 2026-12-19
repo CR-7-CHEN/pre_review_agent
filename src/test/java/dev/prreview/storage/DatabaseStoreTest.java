@@ -139,15 +139,15 @@ class DatabaseStoreTest {
 
             // 3. RuleWorkspace
             var rules = new RuleWorkspace(dir, db);
-            assertThat(rules.list()).hasSize(6);
+            assertThat(rules.list()).hasSize(10);
             assertThat(Files.exists(rules.subagentsDirectory().resolve("security.md"))).isTrue();
-            var created = rules.create("# R7 自定义数据库规则\n禁止拼接 SQL");
-            assertThat(created.id()).isEqualTo("R7");
-            var updated = rules.update("R7", created.content(), "# R7 自定义数据库规则\n必须参数化查询");
+            var created = rules.create("# R11 自定义数据库规则\n禁止拼接 SQL");
+            assertThat(created.id()).isEqualTo("R11");
+            var updated = rules.update("R11", created.content(), "# R11 自定义数据库规则\n必须参数化查询");
             assertThat(updated.content()).contains("参数化查询");
-            assertThatThrownBy(() -> rules.update("R7", "stale", "other")).isInstanceOf(RuleWorkspace.Conflict.class);
-            rules.delete("R7", updated.content());
-            assertThat(rules.list()).hasSize(6);
+            assertThatThrownBy(() -> rules.update("R11", "stale", "other")).isInstanceOf(RuleWorkspace.Conflict.class);
+            rules.delete("R11", updated.content());
+            assertThat(rules.list()).hasSize(10);
 
             // 4. OutcomeLedger (encrypted DB outbox)
             var cipher = new SecretCipher(masterKey);
@@ -183,7 +183,7 @@ class DatabaseStoreTest {
         fileSettings.saveGithub(new GithubInput("ghp_migrate_5678", ""));
 
         var fileRules = new RuleWorkspace(localDir);
-        fileRules.create("# R7 本地迁移规则\n测试规则");
+        fileRules.create("# R11 本地迁移规则\n测试规则");
 
         var policy = new Policy(new MockEnvironment().withProperty("APP_DATA_DIR", localDir.toString())
             .withProperty("GITHUB_TOKEN", "fixture").withProperty("GITHUB_WEBHOOK_SECRET", "fixture"));
@@ -223,7 +223,7 @@ class DatabaseStoreTest {
 
             var first = DataDirectoryMigrator.migrateIfPresent(localDir, db, mapper);
             assertThat(first.settingsMigrated()).isEqualTo(1);
-            assertThat(first.rulesMigrated()).isGreaterThanOrEqualTo(9); // AGENTS.md + .last-rule-id + R1..R7 + subagents
+            assertThat(first.rulesMigrated()).isGreaterThanOrEqualTo(13); // AGENTS.md + .last-rule-id + R1..R11 + subagents
             assertThat(first.reviewsMigrated()).isEqualTo(1);
             assertThat(first.sessionsMigrated()).isEqualTo(1);
             assertThat(first.queueMigrated()).isEqualTo(1);
@@ -246,7 +246,7 @@ class DatabaseStoreTest {
             assertThat(dbArchive.load(pull).summaryId).isEqualTo(42L);
 
             var dbRules = new RuleWorkspace(dir.resolve("empty"), db);
-            assertThat(dbRules.list()).extracting(RuleWorkspace.Rule::id).contains("R1", "R6", "R7");
+            assertThat(dbRules.list()).extracting(RuleWorkspace.Rule::id).contains("R1", "R6", "R10", "R11");
         }
     }
 }

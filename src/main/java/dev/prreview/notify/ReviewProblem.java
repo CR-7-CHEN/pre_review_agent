@@ -8,7 +8,9 @@ import java.util.regex.Pattern;
 public final class ReviewProblem {
     private static final Map<String,String> LABELS=Map.of(
         "R1","补丁可能掩盖真实问题","R2","代码或日志中存在疑似凭据","R3","改动可能偏离本次目标",
-        "R4","未遵循既有风格或重复实现现有工具","R5","功能或修复缺少相应测试","R6","存在多余功能或无意义注释");
+        "R4","未遵循既有风格或重复实现现有工具","R5","功能或修复缺少相应测试","R6","存在多余功能或无意义注释",
+        "R7","存在逻辑或边界条件缺陷","R8","异常处理或可观测性不足","R9","存在并发、事务或资源风险",
+        "R10","存在性能隐患或兼容性风险");
     private static final Pattern SOURCE_TEXT=Pattern.compile("[\\p{IsHan}]{3,}");
     private static final Pattern PRIVATE=Pattern.compile("凭据|口令|密码|密钥|令牌|令牌值|token|api[ _-]?key|secret|password",Pattern.CASE_INSENSITIVE);
     private static final Pattern SECRET_LIKE=Pattern.compile("[A-Za-z0-9_.-]{41,}|(?=[A-Za-z0-9_.-]*\\d)(?=[A-Za-z0-9_.-]*[A-Za-z])[A-Za-z0-9_.-]{16,}");
