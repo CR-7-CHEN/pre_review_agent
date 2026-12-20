@@ -403,7 +403,6 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
               >
                 <Panel
                   title="代码平台与仓库"
-                  subtitle="连接 GitHub 或 GitLab 令牌后，直接勾选要评审的仓库即可自动配置 Webhook；权限不足时可展开手动复制配置。"
                   badge={
                     <StatusPill tone={platformReady ? 'success' : 'warning'}>
                       {platformText} · {repoCount} 个仓库
@@ -465,7 +464,6 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
               >
                 <Panel
                   title="模型配置"
-                  subtitle="支持任意兼容 OpenAI Chat Completions 接口的 HTTPS 模型服务，修改后下一次评审生效。"
                   badge={
                     <StatusPill tone={modelReady ? 'success' : 'warning'}>
                       {modelReady ? '已配置' : '待配置'}
