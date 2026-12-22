@@ -13,12 +13,12 @@
 | `GITHUB_TOKEN`、`GITHUB_WEBHOOK_SECRET` | **可不设置**。在「仓库接入 → GitHub」连接令牌。首次连接自动生成 Webhook Secret，已有配置优先，环境变量用作回退。 |
 | `GITLAB_URL`、`GITLAB_TOKEN`、`GITLAB_WEBHOOK_SECRET` | **可不设置**。在「仓库接入 → GitLab」填写实例地址（默认 `https://gitlab.com`）和令牌。令牌和 Secret 的环境变量仅用于相同实例的回退配置。 |
 | `APP_MASTER_KEY` | 32 个随机字节的标准 Base64 编码，用于 AES-GCM。安全生成一次：`openssl rand -base64 32`；将结果保存到密钥管理器并在启动时注入。 |
-| `APP_ADMIN_USERNAME` | 部署者账号，是首个空间的管理员；启用 MySQL 后同时是平台运维账号，可在「用户管理」中管理注册账号 |
+| `APP_ADMIN_USERNAME` | 默认个人账号用户名，归属首个个人空间（无跨空间运维权限） |
 | `APP_ADMIN_PASSWORD` | 管理员登录密码（明文）。服务启动时在内存中做 BCrypt 处理，不落盘。更换密码后重新创建容器。 |
 | `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` | **可选（推荐生产配置 MySQL）**。例如 `jdbc:mysql://host:3306/pre_review_agent?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=utf8`。设置后所有 7 类数据（配置、规则、评审/复查记录、PR 会话、队列、Outbox、智能体状态）自动建表并存入 MySQL；首次启动默认开启 `APP_DB_AUTO_MIGRATE=true`，自动幂等迁入 `APP_DATA_DIR` 下已有本地文件（不删除原文件）。也可运行 `java -jar app.jar --migrate-db` 单独执行一次迁移。 |
 
-| `APP_REGISTRATION_ENABLED` | **可选，默认 `false`**。设为 `true` 后登录页显示注册入口，任何人都可以注册个人账号或创建团队。需要启用 MySQL。关闭时仍可凭邀请码加入已有团队。验收完成前建议保持关闭。 |
-| `APP_OUTBOUND_ALLOWED_HOSTS` | **可选**。注册用户填写的模型、GitLab、邮件服务器和通知地址不能指向本机或内网，这里列出例外的主机名或 IP，逗号分隔、精确匹配。名单对**所有**注册用户生效，只加入可以让所有用户访问的服务。首个空间不受此限制，因此只应把可信的人设为首个空间的管理员。 |
+| `APP_REGISTRATION_ENABLED` | **可选，默认 `true`**。启用 MySQL 时默认在登录页显示注册入口，任何人都可以注册个人账号或创建团队；设为 `false` 可关闭公开注册（关闭时仍可凭邀请码加入已有团队）。 |
+| `APP_OUTBOUND_ALLOWED_HOSTS` | **可选**。注册用户填写的模型、GitLab、邮件服务器和通知地址不能指向本机或内网，这里列出例外的主机名或 IP，逗号分隔、精确匹配。名单对**所有**注册用户生效，只加入可以让所有用户访问的服务。首个空间不受此限制，仅由环境变量里的默认账号独占。 |
 
 可交互读取用户名和密码，避免把密码放进命令行：
 

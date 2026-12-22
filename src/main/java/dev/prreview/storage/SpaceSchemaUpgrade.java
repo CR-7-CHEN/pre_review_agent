@@ -31,11 +31,28 @@ final class SpaceSchemaUpgrade {
         for (var entry : PRIMARY_KEYS.entrySet()) upgradePrimaryKey(entry.getKey(), entry.getValue());
         if (!indexes("review_records").contains(RECORD_INDEX))
             jdbc.execute("CREATE INDEX " + RECORD_INDEX + " ON review_records (space_id, started_at_ms, id)");
+        Set<String> inviteColumns = columns("team_invites");
+        if (!inviteColumns.contains("code_cipher"))
+            jdbc.execute("ALTER TABLE team_invites ADD COLUMN code_cipher VARCHAR(255)");
+        if (!inviteColumns.contains("status"))
+            jdbc.execute("ALTER TABLE team_invites ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE'");
+        if (!inviteColumns.contains("used_count"))
+            jdbc.execute("ALTER TABLE team_invites ADD COLUMN used_count INT NOT NULL DEFAULT 0");
+        if (!inviteColumns.contains("used_by"))
+            jdbc.execute("ALTER TABLE team_invites ADD COLUMN used_by VARCHAR(64)");
+        if (!inviteColumns.contains("used_at_ms"))
+            jdbc.execute("ALTER TABLE team_invites ADD COLUMN used_at_ms BIGINT");
+        jdbc.update("UPDATE team_invites SET status = 'ACTIVE' WHERE status = 'PENDING'");
+        jdbc.update("UPDATE team_invites SET used_count = CASE WHEN used_count = 0 THEN 1 ELSE used_count END, status = 'REVOKED' WHERE status = 'USED'");
         if (jdbc.queryForObject("SELECT COUNT(*) FROM spaces WHERE id = ?", Integer.class, DatabaseStore.FIRST_SPACE) == 0) {
             try {
                 jdbc.update("INSERT INTO spaces (id, name, type, webhook_key, status) VALUES (?,?,?,?,'ACTIVE')",
-                    DatabaseStore.FIRST_SPACE, "默认团队", SpaceStore.Type.TEAM.name(), SpaceStore.newWebhookKey());
+                    DatabaseStore.FIRST_SPACE, "个人空间", SpaceStore.Type.PERSONAL.name(), SpaceStore.newWebhookKey());
             } catch (DuplicateKeyException ignored) {}
+        } else if (jdbc.queryForObject("SELECT COUNT(*) FROM accounts WHERE space_id = ?", Integer.class, DatabaseStore.FIRST_SPACE) == 0) {
+            jdbc.update("DELETE FROM team_invites WHERE space_id = ?", DatabaseStore.FIRST_SPACE);
+            jdbc.update("UPDATE spaces SET name = ?, type = ? WHERE id = ? AND type = ?",
+                "个人空间", SpaceStore.Type.PERSONAL.name(), DatabaseStore.FIRST_SPACE, SpaceStore.Type.TEAM.name());
         }
     }
 

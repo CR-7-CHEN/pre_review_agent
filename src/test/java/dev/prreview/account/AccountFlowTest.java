@@ -27,11 +27,11 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** 个人注册、登录、改密、注销和平台运维，全部走真实的安全链和会话。 */
+/** 个人注册、登录、改密、注销与默认个人账号隔离，全部走真实的安全链和会话。 */
 @SpringBootTest
 @AutoConfigureMockMvc
 class AccountFlowTest {
-    private static final String OPERATOR = "ops_admin", OPERATOR_PASSWORD = "ops-password-1";
+    private static final String DEPLOYER = "ops_admin", DEPLOYER_PASSWORD = "ops-password-1";
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
     static Path data;
     static TestDatabase database;
@@ -41,8 +41,8 @@ class AccountFlowTest {
         database = new TestDatabase();
         props.add("APP_DATA_DIR", () -> data.toString());
         props.add("APP_MASTER_KEY", () -> Base64.getEncoder().encodeToString(new byte[32]));
-        props.add("APP_ADMIN_USERNAME", () -> OPERATOR);
-        props.add("APP_ADMIN_PASSWORD", () -> OPERATOR_PASSWORD);
+        props.add("APP_ADMIN_USERNAME", () -> DEPLOYER);
+        props.add("APP_ADMIN_PASSWORD", () -> DEPLOYER_PASSWORD);
         props.add("APP_REGISTRATION_ENABLED", () -> "true");
         props.add("GITHUB_TOKEN", () -> "deployer-token");
         props.add("DB_URL", database::url);
@@ -90,8 +90,8 @@ class AccountFlowTest {
         mvc.perform(get("/api/auth/options").secure(true)).andExpect(jsonPath("$.registration").value(true));
         var session = registered();
         mvc.perform(get("/api/auth/session").secure(true).session(session)).andExpect(jsonPath("$.username").value(name))
-            .andExpect(jsonPath("$.operator").value(false)).andExpect(jsonPath("$.selfManaged").value(true))
-            .andExpect(jsonPath("$.mustChangePassword").value(false));
+            .andExpect(jsonPath("$.operator").doesNotExist()).andExpect(jsonPath("$.team").value(false))
+            .andExpect(jsonPath("$.selfManaged").value(true)).andExpect(jsonPath("$.mustChangePassword").value(false));
         mvc.perform(get("/api/admin/github").secure(true).session(session)).andExpect(jsonPath("$.tokenConfigured").value(false));
         mvc.perform(get("/api/admin/model").secure(true).session(session)).andExpect(jsonPath("$.configured").value(false));
         mvc.perform(get("/api/admin/repositories").secure(true).session(session)).andExpect(jsonPath("$.repositories").isEmpty());
@@ -172,9 +172,9 @@ class AccountFlowTest {
         login(ip, name, "password-1").andExpect(status().isTooManyRequests());
         login(ip, phone, "password-1").andExpect(status().isTooManyRequests());
         login("198.51.100.200", name, "password-1").andExpect(status().isOk());
-        login(ip, OPERATOR, OPERATOR_PASSWORD).andExpect(status().isOk());
+        login(ip, DEPLOYER, DEPLOYER_PASSWORD).andExpect(status().isOk());
         for (int i = 0; i < 15; i++) login(ip, "nobody" + i, "wrong").andExpect(status().isUnauthorized());
-        login(ip, OPERATOR, OPERATOR_PASSWORD).andExpect(status().isTooManyRequests());
+        login(ip, DEPLOYER, DEPLOYER_PASSWORD).andExpect(status().isTooManyRequests());
     }
 
     @Test void changingThePasswordEndsOtherLoginsButKeepsThisOne() throws Exception {
@@ -191,16 +191,14 @@ class AccountFlowTest {
         assertThat(elsewhere.isInvalid()).isTrue();
         login(ip, name, "password-1").andExpect(status().isUnauthorized());
         login(ip, name, "password-2").andExpect(status().isOk());
-        var operator = session(OPERATOR, OPERATOR_PASSWORD);
-        mvc.perform(json(post("/api/auth/password"), Map.of("currentPassword", OPERATOR_PASSWORD, "newPassword", "password-2")).session(operator))
+        var deployer = session(DEPLOYER, DEPLOYER_PASSWORD);
+        mvc.perform(json(post("/api/auth/password"), Map.of("currentPassword", DEPLOYER_PASSWORD, "newPassword", "password-2")).session(deployer))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DEPLOYER_ACCOUNT"));
     }
 
     @Test void aResetPasswordOnlyAllowsChangingIt() throws Exception {
         var user = registered();
-        var operator = session(OPERATOR, OPERATOR_PASSWORD);
-        String temporary = mapper.readTree(mvc.perform(json(post("/api/admin/operator/accounts/" + idOf(name) + "/reset-password"), Map.of()).session(operator))
-            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("temporaryPassword").asText();
+        String temporary = accounts.issueTemporaryPassword(accounts.findByLogin(name).orElseThrow());
         assertThat(temporary).hasSize(12);
         assertThat(sql().queryForList("SELECT * FROM accounts").toString()).doesNotContain(temporary);
         mvc.perform(get("/api/admin/model").secure(true).session(user)).andExpect(status().isUnauthorized());
@@ -213,35 +211,31 @@ class AccountFlowTest {
         mvc.perform(get("/api/admin/model").secure(true).session(limited)).andExpect(status().isOk());
     }
 
-    @Test void onlyTheOperatorManagesAccountsAndDisablingTakesEffectImmediately() throws Exception {
+    @Test void deployerIsPersonalWithoutOperatorEndpointsAndDisablingTakesEffectImmediately() throws Exception {
         var user = registered();
         int id = idOf(name), space = spaceOf(name);
-        for (var request : List.of(get("/api/admin/operator/accounts"), put("/api/admin/operator/accounts/" + id + "/status"),
-            put("/api/admin/operator/spaces/" + space + "/status"), post("/api/admin/operator/accounts/" + id + "/reset-password")))
-            mvc.perform(json(request, Map.of("active", false)).session(user)).andExpect(status().isForbidden());
+        var deployer = session(DEPLOYER, DEPLOYER_PASSWORD);
+        mvc.perform(get("/api/auth/session").secure(true).session(deployer))
+            .andExpect(jsonPath("$.username").value(DEPLOYER)).andExpect(jsonPath("$.admin").value(true))
+            .andExpect(jsonPath("$.team").value(false)).andExpect(jsonPath("$.selfManaged").value(false))
+            .andExpect(jsonPath("$.operator").doesNotExist());
+        mvc.perform(get("/api/admin/team").secure(true).session(deployer)).andExpect(status().isNotFound());
+        for (var caller : List.of(user, deployer)) {
+            for (var request : List.of(get("/api/admin/operator/accounts"), put("/api/admin/operator/accounts/" + id + "/status"),
+                put("/api/admin/operator/spaces/" + space + "/status"), post("/api/admin/operator/accounts/" + id + "/reset-password")))
+                mvc.perform(json(request, Map.of("active", false)).session(caller)).andExpect(status().isNotFound());
+        }
 
-        var operator = session(OPERATOR, OPERATOR_PASSWORD);
-        String listed = mvc.perform(get("/api/admin/operator/accounts").param("keyword", phone).secure(true).session(operator)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].username").value(name))
-            .andExpect(jsonPath("$.items[0].phone").value("138****" + phone.substring(7))).andReturn().getResponse().getContentAsString();
-        assertThat(listed).doesNotContain(phone).doesNotContain("$2a$");
-        mvc.perform(get("/api/admin/operator/accounts").param("keyword", "%").secure(true).session(operator)).andExpect(jsonPath("$.total").value(0));
-        mvc.perform(get("/api/admin/operator/accounts").param("keyword", "用户_").param("size", "2").secure(true).session(operator))
-            .andExpect(jsonPath("$.items.length()").value(org.hamcrest.Matchers.lessThanOrEqualTo(2)));
-
-        mvc.perform(json(put("/api/admin/operator/accounts/" + id + "/status"), Map.of("active", false)).session(operator)).andExpect(status().isOk());
+        db.accounts().setActive(id, false);
         mvc.perform(get("/api/admin/model").secure(true).session(user)).andExpect(status().isUnauthorized());
         assertThat(spaces.isActive(space)).isTrue();
-        mvc.perform(json(put("/api/admin/operator/accounts/" + id + "/status"), Map.of("active", true)).session(operator)).andExpect(status().isOk());
+        db.accounts().setActive(id, true);
         var again = session(name, "password-1");
-        mvc.perform(json(put("/api/admin/operator/spaces/" + space + "/status"), Map.of("active", false)).session(operator)).andExpect(status().isOk());
+        spaces.setActive(space, false);
         mvc.perform(get("/api/admin/model").secure(true).session(again)).andExpect(status().isUnauthorized());
         login(ip, name, "password-1").andExpect(status().isForbidden());
-        mvc.perform(json(put("/api/admin/operator/spaces/" + space + "/status"), Map.of("active", true)).session(operator)).andExpect(status().isOk());
+        spaces.setActive(space, true);
         login(ip, name, "password-1").andExpect(status().isOk());
-        mvc.perform(json(put("/api/admin/operator/spaces/1/status"), Map.of("active", false)).session(operator)).andExpect(status().isBadRequest());
-        mvc.perform(json(put("/api/admin/operator/spaces/99999/status"), Map.of("active", false)).session(operator)).andExpect(status().isNotFound());
-        mvc.perform(json(put("/api/admin/operator/accounts/99999/status"), Map.of("active", false)).session(operator)).andExpect(status().isNotFound());
     }
 
     @Test void creatingATeamMakesTheCreatorItsAdministrator() throws Exception {
@@ -288,8 +282,8 @@ class AccountFlowTest {
         assertThat(spaces.first().rules().list()).isNotEmpty();
         register(phone, name, "password-1").andExpect(status().isOk());
         assertThat(spaceOf(name)).isNotEqualTo(space);
-        var operator = session(OPERATOR, OPERATOR_PASSWORD);
-        mvc.perform(json(delete("/api/auth/account"), Map.of("currentPassword", OPERATOR_PASSWORD)).session(operator)).andExpect(status().isBadRequest());
+        var deployer = session(DEPLOYER, DEPLOYER_PASSWORD);
+        mvc.perform(json(delete("/api/auth/account"), Map.of("currentPassword", DEPLOYER_PASSWORD)).session(deployer)).andExpect(status().isBadRequest());
     }
 
     @Test void internalAddressesAreRefusedForRegisteredUsersButNotForTheDeployer() throws Exception {
@@ -297,7 +291,7 @@ class AccountFlowTest {
         var model = Map.of("baseUrl", "https://127.0.0.1/v1", "modelId", "m", "apiKey", "key-123456");
         mvc.perform(json(put("/api/admin/model"), model).session(user)).andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("内网")));
-        mvc.perform(json(put("/api/admin/model"), model).session(session(OPERATOR, OPERATOR_PASSWORD))).andExpect(status().isOk());
+        mvc.perform(json(put("/api/admin/model"), model).session(session(DEPLOYER, DEPLOYER_PASSWORD))).andExpect(status().isOk());
     }
 
     @Test void connectionTestsAreLimitedPerSpace() throws Exception {

@@ -44,6 +44,7 @@ class TeamFlowTest {
         props.add("APP_MASTER_KEY", () -> Base64.getEncoder().encodeToString(new byte[32]));
         props.add("APP_ADMIN_USERNAME", () -> DEPLOYER);
         props.add("APP_ADMIN_PASSWORD", () -> DEPLOYER_PASSWORD);
+        props.add("APP_REGISTRATION_ENABLED", () -> "false");
         props.add("DB_URL", database::url);
         props.add("DB_USERNAME", database::username);
         props.add("DB_PASSWORD", database::password);
@@ -102,7 +103,7 @@ class TeamFlowTest {
     }
     private int idOf(String username) { return accounts.findByLogin(username).orElseThrow().id(); }
 
-    @Test void anInviteWorksOnceAndMakesTheNewcomerAnEmployeeEvenWhileRegistrationIsClosed() throws Exception {
+    @Test void anInviteWorksRepeatedlyUntilExpiredOrRevokedEvenWhileRegistrationIsClosed() throws Exception {
         mvc.perform(get("/api/auth/options").secure(true)).andExpect(jsonPath("$.registration").value(false));
         for (String type : List.of("PERSONAL", "CREATE_TEAM"))
             mvc.perform(json(post("/api/auth/register"), Map.of("type", type, "phone", phone(), "username", "outsider", "password", PASSWORD, "teamName", "新团队")))
@@ -110,24 +111,61 @@ class TeamFlowTest {
         String code = invite(admin);
         assertThat(code).matches("([A-Z2-9]{4}-){3}[A-Z2-9]{4}");
         assertThat(sql().queryForList("SELECT * FROM team_invites").toString()).doesNotContain(code).doesNotContain(code.replace("-", ""));
-        String joiner = "员工_a" + space;
-        var session = (MockHttpSession) join(" " + code.toLowerCase(Locale.ROOT).replace("-", " "), joiner).andExpect(status().isOk())
+        int inviteId = mapper.readTree(read(admin, "/api/admin/team/invites")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.total").value(1))
+            .andExpect(jsonPath("$.page").value(1))
+            .andExpect(jsonPath("$.size").value(10))
+            .andExpect(jsonPath("$.items[0].status").value("ACTIVE"))
+            .andExpect(jsonPath("$.items[0].usedCount").value(0))
+            .andExpect(jsonPath("$.items[0].copyable").value(true))
+            .andReturn().getResponse().getContentAsString()).path("items").get(0).path("id").asInt();
+        call(admin, post("/api/admin/team/invites/" + inviteId + "/copy"), Map.of()).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", containsString("no-store")))
+            .andExpect(jsonPath("$.code").value(code));
+
+        String joinerA = "员工_a" + space, joinerB = "员工_b" + space;
+        var session = (MockHttpSession) join(" " + code.toLowerCase(Locale.ROOT).replace("-", " "), joinerA).andExpect(status().isOk())
             .andReturn().getRequest().getSession(false);
         read(session, "/api/auth/session").andExpect(jsonPath("$.admin").value(false)).andExpect(jsonPath("$.team").value(true))
             .andExpect(jsonPath("$.spaceName").value(accounts.findByLogin(boss).orElseThrow().spaceName()));
-        assertThat(accounts.findByLogin(joiner).orElseThrow().spaceId()).isEqualTo(space);
-        join(code, "员工_b" + space).andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("邀请码无效或已过期"));
+        assertThat(accounts.findByLogin(joinerA).orElseThrow().spaceId()).isEqualTo(space);
+
+        // 有效期内同一个邀请码可以继续邀请第二人，且仍可复制
+        join(code, joinerB).andExpect(status().isOk());
+        assertThat(accounts.findByLogin(joinerB).orElseThrow().spaceId()).isEqualTo(space);
+        read(admin, "/api/admin/team/invites")
+            .andExpect(jsonPath("$.items.length()").value(1))
+            .andExpect(jsonPath("$.items[0].status").value("ACTIVE"))
+            .andExpect(jsonPath("$.items[0].usedCount").value(2))
+            .andExpect(jsonPath("$.items[0].copyable").value(true))
+            .andExpect(jsonPath("$.items[0].lastUsedBy").value(joinerB))
+            .andExpect(jsonPath("$.items[0].lastUsedAt").isNumber());
+        call(admin, post("/api/admin/team/invites/" + inviteId + "/copy"), Map.of()).andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value(code));
         mvc.perform(post("/api/auth/login").secure(true).with(csrf()).param("username", code).param("password", code)).andExpect(status().isUnauthorized());
     }
 
     @Test void revokedExpiredAndUnknownInvitesLookTheSameAndGuessingIsLimited() throws Exception {
         String revoked = invite(admin);
-        int id = mapper.readTree(read(admin, "/api/admin/team").andReturn().getResponse().getContentAsString()).path("invites").get(0).path("id").asInt();
+        int id = mapper.readTree(read(admin, "/api/admin/team/invites").andReturn().getResponse().getContentAsString()).path("items").get(0).path("id").asInt();
         call(admin, delete("/api/admin/team/invites/" + id), Map.of()).andExpect(status().isOk());
         call(admin, delete("/api/admin/team/invites/" + id), Map.of()).andExpect(status().isNotFound());
+        assertThat(sql().queryForObject("SELECT code_cipher FROM team_invites WHERE id = ?", String.class, id)).isNull();
         String expired = invite(admin);
-        sql().update("UPDATE team_invites SET expires_at_ms = ? WHERE space_id = ?", System.currentTimeMillis() - 1, space);
-        read(admin, "/api/admin/team").andExpect(jsonPath("$.invites").isEmpty());
+        sql().update("UPDATE team_invites SET expires_at_ms = ? WHERE space_id = ? AND id <> ?", System.currentTimeMillis() - 1, space, id);
+        read(admin, "/api/admin/team/invites")
+            .andExpect(jsonPath("$.total").value(2))
+            .andExpect(jsonPath("$.items.length()").value(2))
+            .andExpect(jsonPath("$.items[0].status").value("EXPIRED"))
+            .andExpect(jsonPath("$.items[0].copyable").value(false))
+            .andExpect(jsonPath("$.items[1].status").value("REVOKED"))
+            .andExpect(jsonPath("$.items[1].copyable").value(false));
+        int expiredId = mapper.readTree(read(admin, "/api/admin/team/invites").andReturn().getResponse().getContentAsString()).path("items").get(0).path("id").asInt();
+        call(admin, delete("/api/admin/team/invites/" + expiredId), Map.of()).andExpect(status().isNotFound());
+        call(admin, post("/api/admin/team/invites/" + expiredId + "/copy"), Map.of()).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("邀请码已过期，不能复制"));
+        call(admin, post("/api/admin/team/invites/" + id + "/copy"), Map.of()).andExpect(status().isBadRequest());
         Set<String> answers = new HashSet<>();
         for (String code : List.of(revoked, expired, "AAAA-AAAA-AAAA-AAAA", "")) answers.add(join(code, "访客" + space).andExpect(status().isBadRequest())
             .andReturn().getResponse().getContentAsString());
@@ -164,15 +202,16 @@ class TeamFlowTest {
         } finally { pool.shutdownNow(); }
     }
 
-    @Test void twoPeopleUsingOneInviteAtOnceGetOneSeat() throws Exception {
+    @Test void multiplePeopleUsingOneValidInviteAtOnceAllJoinAndCountAccurately() throws Exception {
         String hash = accounts.inviteHash(invite(admin));
         List<Callable<Boolean>> joins = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
-            var newcomer = fields("抢" + i + "_" + space);
+            var newcomer = fields("并发_" + i + "_" + space);
             joins.add(() -> db.accounts().join(newcomer, hash).isPresent());
         }
-        assertThat(allAtOnce(joins)).containsExactlyInAnyOrder(true, false, false);
-        assertThat(db.accounts().members(space)).hasSize(2);
+        assertThat(allAtOnce(joins)).containsExactly(true, true, true);
+        assertThat(db.accounts().members(space)).hasSize(4);
+        assertThat(db.accounts().invites(space, 1, 10).items().get(0).usedCount()).isEqualTo(3);
     }
 
     @Test void employeesReadOnlyWhatTheirRoleAllows() throws Exception {
@@ -203,7 +242,7 @@ class TeamFlowTest {
             for (String pattern : info.getPatternValues()) {
                 if (!pattern.startsWith("/api/admin")) continue;
                 for (var method : info.getMethodsCondition().getMethods()) {
-                    boolean readable = method.name().equals("GET") && !pattern.startsWith("/api/admin/operator") && !pattern.startsWith("/api/admin/team");
+                    boolean readable = method.name().equals("GET") && !pattern.startsWith("/api/admin/team");
                     if (readable) continue;
                     for (String platform : pattern.contains("{platform") ? List.of("github", "gitlab") : List.of("")) {
                         String path = pattern.replaceAll("\\{platform[^}]*}", platform).replaceAll("\\{[^}]*}", "1");
@@ -287,7 +326,7 @@ class TeamFlowTest {
         employee(name);
         int id = idOf(name);
         invite(admin);
-        int inviteId = db.accounts().invites(space).get(0).id();
+        int inviteId = db.accounts().invites(space, 1, 10).items().get(0).id();
         String rival = "对手" + space;
         db.accounts().createWithSpace(fields(rival), "别的团队", SpaceStore.Type.TEAM);
         String loner = "个人" + space;
@@ -298,15 +337,17 @@ class TeamFlowTest {
             call(session, put("/api/admin/team/members/" + id + "/role"), Map.of("role", "ADMIN")).andExpect(status().isNotFound());
             call(session, post("/api/admin/team/members/" + id + "/reset-password"), Map.of()).andExpect(status().isNotFound());
             call(session, delete("/api/admin/team/invites/" + inviteId), Map.of()).andExpect(status().isNotFound());
+            call(session, post("/api/admin/team/invites/" + inviteId + "/copy"), Map.of()).andExpect(status().isNotFound());
         }
         var personal = login(loner, PASSWORD);
         read(personal, "/api/admin/team").andExpect(status().isNotFound());
+        read(personal, "/api/admin/team/invites").andExpect(status().isNotFound());
         call(personal, post("/api/admin/team/invites"), Map.of()).andExpect(status().isNotFound());
         call(personal, delete("/api/admin/team"), Map.of("currentPassword", PASSWORD)).andExpect(status().isBadRequest());
         read(login(rival, PASSWORD), "/api/admin/team").andExpect(jsonPath("$.members.length()").value(1));
     }
 
-    @Test void adminsResetEmployeePasswordsAndTheOperatorResetsAdmins() throws Exception {
+    @Test void adminsResetEmployeePasswordsButCannotResetOtherAdmins() throws Exception {
         String name = "员工" + space;
         var member = employee(name);
         int id = idOf(name), bossId = idOf(boss);
@@ -314,27 +355,27 @@ class TeamFlowTest {
         String temporary = mapper.readTree(response.getContentAsString()).path("temporaryPassword").asText();
         read(member, "/api/admin/reviews").andExpect(status().isUnauthorized());
         read(login(name, temporary), "/api/auth/session").andExpect(jsonPath("$.mustChangePassword").value(true));
-        call(admin, post("/api/admin/team/members/" + bossId + "/reset-password"), Map.of()).andExpect(status().isBadRequest());
-        var operator = login(DEPLOYER, DEPLOYER_PASSWORD);
-        call(operator, post("/api/admin/operator/accounts/" + id + "/reset-password"), Map.of()).andExpect(status().isBadRequest());
-        call(operator, post("/api/admin/operator/accounts/" + bossId + "/reset-password"), Map.of()).andExpect(status().isOk());
-        read(admin, "/api/admin/reviews").andExpect(status().isUnauthorized());
+        call(admin, post("/api/admin/team/members/" + bossId + "/reset-password"), Map.of()).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("仅支持重置员工密码"));
+        var deployer = login(DEPLOYER, DEPLOYER_PASSWORD);
+        call(deployer, post("/api/admin/operator/accounts/" + bossId + "/reset-password"), Map.of()).andExpect(status().isNotFound());
     }
 
-    @Test void theDeployerRunsTheFirstTeamAndItCannotBeDissolved() throws Exception {
+    @Test void theDeployerHasAPersonalSpaceWithoutTeamManagement() throws Exception {
         var deployer = login(DEPLOYER, DEPLOYER_PASSWORD);
-        read(deployer, "/api/auth/session").andExpect(jsonPath("$.team").value(true)).andExpect(jsonPath("$.admin").value(true));
-        String name = "首个空间员工" + space;
-        join(invite(deployer), name).andExpect(status().isOk());
-        assertThat(accounts.findByLogin(name).orElseThrow().spaceId()).isEqualTo(1);
-        read(deployer, "/api/admin/team").andExpect(jsonPath("$.deployer").value(DEPLOYER)).andExpect(jsonPath("$.canDissolve").value(false));
-        call(deployer, put("/api/admin/team/members/" + idOf(name) + "/role"), Map.of("role", "ADMIN")).andExpect(status().isOk());
-        var promoted = login(name, PASSWORD);
-        call(promoted, delete("/api/admin/team"), Map.of("currentPassword", PASSWORD)).andExpect(status().isBadRequest());
-        read(promoted, "/api/admin/operator/accounts").andExpect(status().isForbidden());
-        call(promoted, delete("/api/auth/account"), Map.of("currentPassword", PASSWORD)).andExpect(status().isOk());
-        assertThat(accounts.findByLogin(name)).isEmpty();
-        assertThat(spaces.isActive(1)).isTrue();
+        read(deployer, "/api/auth/session").andExpect(jsonPath("$.team").value(false)).andExpect(jsonPath("$.admin").value(true))
+            .andExpect(jsonPath("$.selfManaged").value(false)).andExpect(jsonPath("$.operator").doesNotExist());
+        assertThat(db.spaces().find(1).orElseThrow().type()).isEqualTo(SpaceStore.Type.PERSONAL);
+        read(deployer, "/api/admin/team").andExpect(status().isNotFound());
+        call(deployer, post("/api/admin/team/invites"), Map.of()).andExpect(status().isNotFound());
+        call(deployer, delete("/api/admin/team"), Map.of("currentPassword", DEPLOYER_PASSWORD)).andExpect(status().isBadRequest());
+
+        // 旧库首个空间曾为 TEAM 且无注册成员时，启动升级会自动迁回个人空间
+        sql().update("UPDATE spaces SET name = '默认团队', type = 'TEAM' WHERE id = 1");
+        db.initializeSchema();
+        var upgraded = db.spaces().find(1).orElseThrow();
+        assertThat(upgraded.type()).isEqualTo(SpaceStore.Type.PERSONAL);
+        assertThat(upgraded.name()).isEqualTo("个人空间");
     }
 
     @Test void onlyTheSoleAdministratorCanDissolveAndEverythingOfTheTeamGoes() throws Exception {
@@ -359,8 +400,25 @@ class TeamFlowTest {
         assertThat(spaces.isActive(1)).isTrue();
     }
 
-    @Test void theNumberOfOpenInvitesIsLimited() throws Exception {
+    @Test void theNumberOfOpenInvitesIsLimitedAndInvitesArePaginatedOnServer() throws Exception {
         for (int i = 0; i < 50; i++) invite(admin);
         call(admin, post("/api/admin/team/invites"), Map.of()).andExpect(status().isBadRequest());
+
+        // 服务端分页：第 1 页、第 5 页与非法分页参数校验
+        var page1 = mapper.readTree(read(admin, "/api/admin/team/invites?page=1&size=10").andExpect(status().isOk())
+            .andExpect(jsonPath("$.total").value(50)).andExpect(jsonPath("$.page").value(1)).andExpect(jsonPath("$.size").value(10))
+            .andExpect(jsonPath("$.items.length()").value(10)).andReturn().getResponse().getContentAsString());
+        read(admin, "/api/admin/team/invites?page=5&size=10").andExpect(status().isOk())
+            .andExpect(jsonPath("$.total").value(50)).andExpect(jsonPath("$.page").value(5)).andExpect(jsonPath("$.items.length()").value(10));
+        read(admin, "/api/admin/team/invites?page=6&size=10").andExpect(status().isOk())
+            .andExpect(jsonPath("$.total").value(50)).andExpect(jsonPath("$.items").isEmpty());
+        read(admin, "/api/admin/team/invites?page=0&size=10").andExpect(status().isBadRequest());
+        read(admin, "/api/admin/team/invites?page=1&size=51").andExpect(status().isBadRequest());
+
+        // 撤销一个后保留历史记录（total 仍为 50），同时释放一个生效中名额
+        int firstId = page1.path("items").get(0).path("id").asInt();
+        call(admin, delete("/api/admin/team/invites/" + firstId), Map.of()).andExpect(status().isOk());
+        call(admin, post("/api/admin/team/invites"), Map.of()).andExpect(status().isOk());
+        read(admin, "/api/admin/team/invites?page=1&size=10").andExpect(jsonPath("$.total").value(51));
     }
 }

@@ -144,9 +144,14 @@ CREATE TABLE IF NOT EXISTS team_invites (
     id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     space_id INT NOT NULL,
     code_hash CHAR(64) NOT NULL,
+    code_cipher VARCHAR(255),
     created_by VARCHAR(64) NOT NULL,
     created_at_ms BIGINT NOT NULL,
     expires_at_ms BIGINT NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    used_count INT NOT NULL DEFAULT 0,
+    used_by VARCHAR(64),
+    used_at_ms BIGINT,
     UNIQUE (code_hash),
     INDEX idx_team_invites_space (space_id)
 );

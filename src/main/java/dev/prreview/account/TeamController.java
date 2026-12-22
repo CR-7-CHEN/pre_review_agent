@@ -23,18 +23,15 @@ public class TeamController {
     private static final String INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     public record Member(int id, String username, String phone, String role, boolean active, long joinedAt, boolean self) {}
-    /** deployer 是首个空间里由环境变量管理的管理员，不在成员表中。 */
-    public record View(String teamName, String deployer, boolean canDissolve, List<Member> members, List<AccountStore.Invite> invites) {}
+    public record View(String teamName, boolean canDissolve, List<Member> members) {}
     public record RoleInput(AccountStore.Role role) {}
 
     private final AccountService accounts;
     private final SpaceRegistry spaces;
-    private final String deployer;
 
-    public TeamController(AccountService accounts, SpaceRegistry spaces, org.springframework.core.env.Environment env) {
+    public TeamController(AccountService accounts, SpaceRegistry spaces) {
         this.accounts = accounts;
         this.spaces = spaces;
-        deployer = env.getProperty("APP_ADMIN_USERNAME", "");
     }
 
     @GetMapping
@@ -44,26 +41,45 @@ public class TeamController {
         Integer self = principal instanceof AccountPrincipal account ? account.accountId() : null;
         long admins = rows.stream().filter(row -> row.role() == AccountStore.Role.ADMIN && row.active()).count();
         boolean first = space == DatabaseStore.FIRST_SPACE;
-        return new View(row(space).name(), first ? deployer : null, !first && admins == 1,
+        return new View(row(space).name(), !first && admins == 1,
             rows.stream().map(row -> new Member(row.id(), row.username(), accounts.maskedPhone(row), row.role().name(), row.active(),
-                row.createdAtMs(), self != null && self == row.id())).toList(),
-            accounts.store().invites(space));
+                row.createdAtMs(), self != null && self == row.id())).toList());
+    }
+
+    @GetMapping("/invites")
+    AccountStore.InvitePage invites(@RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "10") int size,
+                                    @AuthenticationPrincipal SpacePrincipal principal) {
+        if (page < 1 || size < 1 || size > 50 || page > 1_000_000) throw invalid("分页参数错误");
+        return accounts.store().invites(team(principal), page, size);
     }
 
     @PostMapping("/invites")
     ResponseEntity<Map<String, Object>> invite(@AuthenticationPrincipal SpacePrincipal principal) {
         int space = team(principal);
         String code = AccountService.randomText(INVITE_ALPHABET, 16);
+        String formatted = String.join("-", code.split("(?<=\\G.{4})"));
         long expiresAt = System.currentTimeMillis() + INVITE_LIFETIME.toMillis();
-        if (!accounts.store().createInvite(space, accounts.inviteHash(code), principal.getUsername(), expiresAt, MAX_INVITES))
-            throw invalid("未使用的邀请码已达 " + MAX_INVITES + " 个，请先撤销不用的");
+        if (!accounts.store().createInvite(space, accounts.inviteHash(code), accounts.encryptInvite(formatted),
+                principal.getUsername(), expiresAt, MAX_INVITES))
+            throw invalid("生效中的邀请码已达 " + MAX_INVITES + " 个，请先撤销不用的");
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .body(Map.of("code", String.join("-", code.split("(?<=\\G.{4})")), "expiresAt", expiresAt));
+            .body(Map.of("code", formatted, "expiresAt", expiresAt));
+    }
+
+    @PostMapping("/invites/{id}/copy")
+    ResponseEntity<Map<String, String>> copyInvite(@PathVariable int id, @AuthenticationPrincipal SpacePrincipal principal) {
+        var invite = accounts.store().findInvite(team(principal), id)
+            .orElseThrow(() -> new AdminException("NOT_FOUND", "邀请码不存在"));
+        if (invite.status() == AccountStore.InviteStatus.EXPIRED) throw invalid("邀请码已过期，不能复制");
+        if (invite.status() != AccountStore.InviteStatus.ACTIVE) throw invalid("邀请码已撤销，不能复制");
+        if (invite.codeCipher() == null || invite.codeCipher().isBlank()) throw invalid("该旧邀请码未保存可复制内容，请重新生成");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(Map.of("code", accounts.decryptInvite(invite.codeCipher())));
     }
 
     @DeleteMapping("/invites/{id}")
     Map<String, Boolean> revoke(@PathVariable int id, @AuthenticationPrincipal SpacePrincipal principal) {
-        if (!accounts.store().revokeInvite(team(principal), id)) throw new AdminException("NOT_FOUND", "邀请码已使用、过期或撤销");
+        if (!accounts.store().revokeInvite(team(principal), id)) throw new AdminException("NOT_FOUND", "邀请码已过期或已撤销");
         return Map.of("ok", true);
     }
 
@@ -84,7 +100,7 @@ public class TeamController {
         int space = team(principal);
         var member = accounts.store().find(id).filter(row -> row.spaceId() == space)
             .orElseThrow(() -> new AdminException("NOT_FOUND", "成员不存在"));
-        if (member.role() != AccountStore.Role.MEMBER) throw invalid("管理员的密码由平台运维重置");
+        if (member.role() != AccountStore.Role.MEMBER) throw invalid("仅支持重置员工密码");
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("temporaryPassword", accounts.issueTemporaryPassword(member)));
     }
 

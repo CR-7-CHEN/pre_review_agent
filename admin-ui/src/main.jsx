@@ -4,7 +4,7 @@ import { Button, ConfigProvider, Input, Tabs, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { createApi } from './api.js';
 import { createTokens, darkColors, lightColors } from './theme.js';
-import { Brand, Field, Load, Note, Panel, StatusPill, useLoad } from './common.jsx';
+import { Brand, Field, Load, Note, Panel, StatusPill, ToastProvider, useLoad } from './common.jsx';
 import {
   ModelForm,
   NotificationForm,
@@ -18,7 +18,6 @@ import './style.css';
 
 const Reviews = lazy(() => import('./Reviews.jsx'));
 const Verifications = lazy(() => import('./Verifications.jsx'));
-const Users = lazy(() => import('./Users.jsx'));
 const Members = lazy(() => import('./Members.jsx'));
 
 const THEME_STORAGE_KEY = 'pr-review-theme';
@@ -84,7 +83,7 @@ function Login({ api, onLogin, notice, mode, onToggleTheme }) {
         <Brand />
         <ThemeToggle mode={mode} onToggle={onToggleTheme} />
       </div>
-      <main className="login">
+      <main className={registering ? 'login is-registering' : 'login'}>
         <div className="login-intro">
           <span className="login-eyebrow">CODE REVIEW CONSOLE</span>
           <h1>
@@ -309,7 +308,6 @@ function Workspace({ api, session, onSession, onLogout, mode, onToggleTheme }) {
     { key: 'rules', label: '评审规则', dot: rulesDirty ? 'warning' : null },
     { key: 'settings', label: '系统配置', dot: needsSetup ? 'accent' : null },
     ...(session.team && session.admin ? [{ key: 'members', label: '成员管理' }] : []),
-    ...(session.operator ? [{ key: 'users', label: '用户管理' }] : []),
   ];
 
   const settingsMenu = [
@@ -461,15 +459,9 @@ function Workspace({ api, session, onSession, onLogout, mode, onToggleTheme }) {
           </Suspense>
         )}
 
-        {nav === 'users' && (
-          <Suspense fallback={<div className="load">正在加载用户…</div>}>
-            <Users api={api} />
-          </Suspense>
-        )}
-
         {nav === 'members' && (
           <Suspense fallback={<div className="load">正在加载成员…</div>}>
-            <Members api={api} onDissolved={onLogout} />
+            <Members api={api} onDissolved={onLogout} onOpenAccount={() => setAccountOpen(true)} />
           </Suspense>
         )}
 
@@ -749,6 +741,7 @@ function App() {
         },
       }}
     >
+      <ToastProvider>
       {session === undefined ? (
         <div className="startup">
           <Brand />
@@ -807,6 +800,7 @@ function App() {
           }}
         />
       )}
+      </ToastProvider>
     </ConfigProvider>
   );
 }

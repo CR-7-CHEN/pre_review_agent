@@ -1,23 +1,23 @@
 import React, { useState } from 'react';
 import { Button, Input, Modal, Radio } from 'antd';
 import { Field, Note } from './common.jsx';
-import { changePasswordProblem, registerProblem, registerTypes } from './account.js';
+import { changePasswordProblem, registerProblem, registerTypes, usernameProblem } from './account.js';
 
 const TYPES = {
-  PERSONAL: { label: '个人', intro: '得到自己的空间，模型、代码平台和通知都从空白开始配置。' },
-  CREATE_TEAM: { label: '创建团队', intro: '你会成为团队管理员，配置一次后邀请同事共用。' },
-  JOIN_TEAM: { label: '加入团队', intro: '用管理员给的邀请码加入，直接使用团队已有的配置。' },
+  PERSONAL: { label: '个人', intro: '创建个人空间，模型、平台与通知独立配置。' },
+  CREATE_TEAM: { label: '创建团队', intro: '成为团队管理员，一次配置、邀请成员共用。' },
+  JOIN_TEAM: { label: '加入团队', intro: '凭管理员邀请码加入，直接使用团队配置。' },
 };
 
-export function PasswordField({ id, label, hint, value, onChange, autoComplete = 'new-password', autoFocus }) {
+export function PasswordField({ id, label, hint, placeholder, value, onChange, autoComplete = 'new-password', autoFocus }) {
   return (
     <Field id={id} label={label} hint={hint}>
-      <Input
+      <Input.Password
         id={id}
-        type="password"
         autoComplete={autoComplete}
         autoFocus={autoFocus}
         required
+        placeholder={placeholder}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         aria-describedby={hint ? id + '-hint' : undefined}
@@ -39,14 +39,26 @@ export function RegisterForm({ api, options, invite, onRegistered, onCancel }) {
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const showError = (text) => setError(text ? { kind: 'error', text, at: Date.now() } : null);
+  const [usernameTouched, setUsernameTouched] = useState(false);
   const set = (key) => (value) => setForm((previous) => ({ ...previous, [key]: value }));
+  const usernameIssue = usernameTouched ? usernameProblem(form.username) : null;
 
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
     const problem = registerProblem(form);
-    setError(problem);
-    if (problem) return;
+    if (problem) {
+      const nameIssue = usernameProblem(form.username);
+      if (problem === nameIssue) {
+        setUsernameTouched(true);
+        setError(null);
+      } else {
+        showError(problem);
+      }
+      return;
+    }
+    setError(null);
     setBusy(true);
     try {
       await api.post('/api/auth/register', {
@@ -59,7 +71,7 @@ export function RegisterForm({ api, options, invite, onRegistered, onCancel }) {
       });
       onRegistered(await api.get('/api/auth/session'));
     } catch (failure) {
-      setError(failure.message);
+      showError(failure.message);
       setBusy(false);
     }
   }
@@ -88,52 +100,63 @@ export function RegisterForm({ api, options, invite, onRegistered, onCancel }) {
               id="register-team"
               required
               maxLength={30}
+              placeholder="例如：基础架构组（2–30 字）"
               value={form.teamName}
               onChange={(event) => set('teamName')(event.target.value)}
             />
           </Field>
         )}
         {form.type === 'JOIN_TEAM' && (
-          <Field id="register-invite" label="邀请码" hint="由团队管理员生成，7 天内有效，只能用一次。">
+          <Field id="register-invite" label="邀请码" hint="由团队管理员生成，7 天内有效，有效期内可供多人使用。">
             <Input
               id="register-invite"
               className="mono"
               autoComplete="off"
               required
               maxLength={40}
+              placeholder="XXXX-XXXX-XXXX-XXXX"
               value={form.inviteCode}
               onChange={(event) => set('inviteCode')(event.target.value)}
               aria-describedby="register-invite-hint"
             />
           </Field>
         )}
-        <Field id="register-phone" label="手机号" hint="只用于登录，不发送短信。">
-          <Input
-            id="register-phone"
-            type="tel"
-            inputMode="numeric"
-            autoComplete="tel"
-            autoFocus
-            required
-            maxLength={11}
-            value={form.phone}
-            onChange={(event) => set('phone')(event.target.value)}
-            aria-describedby="register-phone-hint"
-          />
-        </Field>
-        <Field id="register-username" label="用户名" hint="2 到 20 个字符，可用中文、字母、数字和下划线。">
-          <Input
+          <Field id="register-phone" label="手机号">
+            <Input
+              id="register-phone"
+              type="tel"
+              inputMode="numeric"
+              autoComplete="tel"
+              autoFocus
+              required
+              maxLength={11}
+              placeholder="11 位手机号"
+              value={form.phone}
+              onChange={(event) => set('phone')(event.target.value)}
+            />
+          </Field>
+          <Field
             id="register-username"
-            autoComplete="username"
-            required
-            maxLength={20}
-            value={form.username}
-            onChange={(event) => set('username')(event.target.value)}
-            aria-describedby="register-username-hint"
-          />
-        </Field>
-        <PasswordField id="register-password" label="密码" hint="至少 8 个字符。" value={form.password} onChange={set('password')} />
-        <PasswordField id="register-confirm" label="确认密码" value={form.confirm} onChange={set('confirm')} />
+            label="用户名"
+            hint={usernameIssue}
+            hintError={Boolean(usernameIssue)}
+          >
+            <Input
+              id="register-username"
+              autoComplete="username"
+              required
+              maxLength={20}
+              status={usernameIssue ? 'error' : undefined}
+              placeholder="2–20 个字符"
+              value={form.username}
+              onChange={(event) => set('username')(event.target.value)}
+              onBlur={() => setUsernameTouched(true)}
+              aria-describedby={usernameIssue ? 'register-username-hint' : undefined}
+              aria-invalid={usernameIssue ? true : undefined}
+            />
+          </Field>
+          <PasswordField id="register-password" label="密码" placeholder="至少 8 个字符" value={form.password} onChange={set('password')} />
+          <PasswordField id="register-confirm" label="确认密码" placeholder="再次输入密码" value={form.confirm} onChange={set('confirm')} />
         <p className="register-notice">
           注册会收集你的手机号，加密保存。评审时，改动的代码会发送给
           {form.type === 'JOIN_TEAM' ? '团队管理员' : '你自己'}配置的模型服务。
@@ -141,7 +164,7 @@ export function RegisterForm({ api, options, invite, onRegistered, onCancel }) {
         <Button type="primary" htmlType="submit" block size="large" loading={busy}>
           注册并进入
         </Button>
-        <Note value={error ? { kind: 'error', text: error } : null} />
+        <Note value={error} />
       </form>
       <p className="login-switch">
         已有账号？
@@ -157,20 +180,21 @@ export function PasswordForm({ api, username, currentLabel = '当前密码', sub
   const [form, setForm] = useState({ current: '', next: '', confirm: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const showError = (text) => setError(text ? { kind: 'error', text, at: Date.now() } : null);
   const set = (key) => (value) => setForm((previous) => ({ ...previous, [key]: value }));
 
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
     const problem = changePasswordProblem(form, username);
-    setError(problem);
+    showError(problem);
     if (problem) return;
     setBusy(true);
     try {
       await api.post('/api/auth/password', { currentPassword: form.current, newPassword: form.next });
       onChanged(await api.get('/api/auth/session'));
     } catch (failure) {
-      setError(failure.message);
+      showError(failure.message);
       setBusy(false);
     }
   }
@@ -183,7 +207,7 @@ export function PasswordForm({ api, username, currentLabel = '当前密码', sub
       <Button type="primary" htmlType="submit" block loading={busy}>
         {submitText}
       </Button>
-      <Note value={error ? { kind: 'error', text: error } : null} />
+      <Note value={error} />
     </form>
   );
 }
@@ -192,12 +216,13 @@ function DeleteForm({ api, team, onDeleted }) {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const showError = (text) => setError(text ? { kind: 'error', text, at: Date.now() } : null);
 
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
     if (!password) {
-      setError('请填写当前密码。');
+      showError('请填写当前密码。');
       return;
     }
     setBusy(true);
@@ -206,7 +231,7 @@ function DeleteForm({ api, team, onDeleted }) {
       await api.delete('/api/auth/account', { currentPassword: password });
       onDeleted();
     } catch (failure) {
-      setError(failure.message);
+      showError(failure.message);
       setBusy(false);
     }
   }
@@ -222,7 +247,7 @@ function DeleteForm({ api, team, onDeleted }) {
       <Button danger type="primary" htmlType="submit" block loading={busy}>
         永久注销账号
       </Button>
-      <Note value={error ? { kind: 'error', text: error } : null} />
+      <Note value={error} />
     </form>
   );
 }

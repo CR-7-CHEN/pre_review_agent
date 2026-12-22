@@ -8,7 +8,6 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-import java.io.IOException;
 import java.util.Map;
 
 @RestController
@@ -24,7 +23,6 @@ public class AccountController {
     public record PasswordInput(String currentPassword, String newPassword) {
         @Override public String toString() { return "PasswordInput[redacted]"; }
     }
-    public record StatusInput(Boolean active) {}
 
     @GetMapping("/api/auth/options")
     Map<String, Boolean> options() { return Map.of("registration", accounts.registrationOpen(), "accounts", accounts.enabled()); }
@@ -47,32 +45,6 @@ public class AccountController {
         accounts.deleteOwn(registered(principal), input.currentPassword());
         request.getSession().invalidate();
         return Map.of("ok", true);
-    }
-
-    @GetMapping("/api/admin/operator/accounts")
-    AccountService.PageView accounts(@RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "10") int size,
-                                     @RequestParam(defaultValue = "") String keyword) {
-        return accounts.page(page, size, keyword);
-    }
-
-    @PostMapping("/api/admin/operator/accounts/{id}/reset-password")
-    Map<String, String> reset(@PathVariable int id) { return Map.of("temporaryPassword", accounts.resetPassword(id)); }
-
-    @PutMapping("/api/admin/operator/accounts/{id}/status")
-    Map<String, Boolean> accountStatus(@PathVariable int id, @RequestBody StatusInput input) {
-        accounts.setActive(id, required(input));
-        return Map.of("ok", true);
-    }
-
-    @PutMapping("/api/admin/operator/spaces/{id}/status")
-    Map<String, Boolean> spaceStatus(@PathVariable int id, @RequestBody StatusInput input) throws IOException {
-        accounts.setSpaceActive(id, required(input));
-        return Map.of("ok", true);
-    }
-
-    private static boolean required(StatusInput input) {
-        if (input.active() == null) throw new AdminException("INVALID_INPUT", "请指定状态");
-        return input.active();
     }
 
     private static AccountPrincipal registered(Object principal) {

@@ -114,11 +114,11 @@ export default function Rules({ api, active = true, readOnly = false, onDirtyCha
   async function save(event) {
     event.preventDefault();
     if (content.length > maxLength) {
-      setNote({ kind: 'error', text: '每条规则最多 16000 个字符。' });
+      setNote({ kind: 'error', text: '每条规则最多 16000 个字符。', at: Date.now() });
       return;
     }
     if (!content.trim()) {
-      setNote({ kind: 'error', text: '规则内容不能为空。' });
+      setNote({ kind: 'error', text: '规则内容不能为空。', at: Date.now() });
       return;
     }
     setBusy('save');

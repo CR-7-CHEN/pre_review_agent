@@ -1,5 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Spin } from 'antd';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Button, Spin, message } from 'antd';
+
+const ToastContext = createContext(null);
+
+export function ToastProvider({ children }) {
+  const [api, contextHolder] = message.useMessage({ duration: 3, maxCount: 3 });
+  return (
+    <ToastContext.Provider value={api}>
+      {contextHolder}
+      {children}
+    </ToastContext.Provider>
+  );
+}
 
 export function useLoad(api, path) {
   const [version, setVersion] = useState(0);
@@ -40,14 +52,20 @@ export function Load({ state, children }) {
 }
 
 export function Note({ value }) {
-  return value ? (
-    <div
-      role={value.kind === 'error' ? 'alert' : 'status'}
-      className={'feedback ' + value.kind}
-    >
-      {value.text}
-    </div>
-  ) : null;
+  const toast = useContext(ToastContext);
+  const lastRef = useRef(null);
+  useEffect(() => {
+    if (!value) {
+      lastRef.current = null;
+      return;
+    }
+    const sig = `${value.kind}:${value.text}:${value.at ?? ''}`;
+    if (lastRef.current === sig) return;
+    lastRef.current = sig;
+    const type = value.kind === 'error' ? 'error' : value.kind === 'warning' ? 'warning' : 'success';
+    toast?.open({ type, content: value.text, duration: 3 });
+  }, [value, toast]);
+  return null;
 }
 
 export function StatusPill({ tone = 'muted', children }) {
@@ -80,7 +98,7 @@ export function Panel({ n, title, subtitle, badge, extra, className = '', childr
   );
 }
 
-export function Field({ id, label, hint, hintSuccess, children }) {
+export function Field({ id, label, hint, hintSuccess, hintError, children }) {
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
@@ -88,7 +106,7 @@ export function Field({ id, label, hint, hintSuccess, children }) {
       {hint && (
         <small
           id={id + '-hint'}
-          className={hintSuccess ? 'hint-success' : undefined}
+          className={hintError ? 'hint-error' : hintSuccess ? 'hint-success' : undefined}
         >
           {hint}
         </small>

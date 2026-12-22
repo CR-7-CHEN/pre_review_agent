@@ -12,6 +12,13 @@ export function passwordProblem(password, { username = '', phone = '' } = {}) {
   return null;
 }
 
+export function usernameProblem(username) {
+  const name = (username || '').trim();
+  if (!USERNAME.test(name)) return '用户名为 2 到 20 个字符，可用中文、字母、数字和下划线。';
+  if (/^\d+$/.test(name)) return '用户名不能是纯数字。';
+  return null;
+}
+
 export function registerProblem({ type = 'PERSONAL', teamName = '', inviteCode = '', phone, username, password, confirm }) {
   if (type === 'CREATE_TEAM') {
     const length = [...teamName.trim()].length;
@@ -19,9 +26,9 @@ export function registerProblem({ type = 'PERSONAL', teamName = '', inviteCode =
   }
   if (type === 'JOIN_TEAM' && !inviteCode.trim()) return '请填写邀请码。';
   if (!PHONE.test(phone.trim())) return '请填写 11 位手机号。';
+  const nameIssue = usernameProblem(username);
+  if (nameIssue) return nameIssue;
   const name = username.trim();
-  if (!USERNAME.test(name)) return '用户名为 2 到 20 个字符，可用中文、字母、数字和下划线。';
-  if (/^\d+$/.test(name)) return '用户名不能是纯数字。';
   return (
     passwordProblem(password, { username: name, phone: phone.trim() }) ||
     (password === confirm ? null : '两次输入的密码不一致。')
@@ -52,14 +59,35 @@ export function inviteFromHash(hash) {
   return new URLSearchParams(hash.replace(/^#/, '')).get('invite') || '';
 }
 
-export function repositoryChangeText(change) {
-  if (!change) return '';
-  const time = new Date(change.changedAt).toLocaleString('zh-CN', { hour12: false });
-  return `${change.username} 于 ${time} ${change.enabled ? '打开' : '关闭'}`;
+export function formatDateTime(value) {
+  const date = new Date(value);
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const [month, day, hour, minute, second] = [
+    date.getMonth() + 1,
+    date.getDate(),
+    date.getHours(),
+    date.getMinutes(),
+    date.getSeconds(),
+  ].map((part) => String(part).padStart(2, '0'));
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
 }
 
-export function accountsPath({ page, size, keyword }) {
+export function repositoryChangeText(change) {
+  if (!change) return '';
+  return `${change.username} 于 ${formatDateTime(change.changedAt)} ${change.enabled ? '打开' : '关闭'}`;
+}
+
+export function inviteStatusMeta(status) {
+  if (status === 'EXPIRED') return { tone: 'muted', text: '已过期' };
+  if (status === 'REVOKED') return { tone: 'muted', text: '已撤销' };
+  return { tone: 'success', text: '有效中' };
+}
+
+export function canCopyInvite(row) {
+  return Boolean(row && row.status === 'ACTIVE' && row.copyable);
+}
+
+export function invitesPath({ page, size }) {
   const query = new URLSearchParams({ page, size });
-  if (keyword.trim()) query.set('keyword', keyword.trim());
-  return '/api/admin/operator/accounts?' + query;
+  return '/api/admin/team/invites?' + query;
 }

@@ -15,11 +15,9 @@ public class AuthController {
     @GetMapping("/api/auth/session") @ResponseBody
     Map<String,Object> session(Authentication authentication) {
         var account=authentication.getPrincipal() instanceof AccountPrincipal registered?registered:null;
-        boolean operator=authentication.getAuthorities().stream().anyMatch(role->role.getAuthority().equals("ROLE_OPERATOR"));
         return Map.of("username",authentication.getName(),
-            "operator",operator,
             "selfManaged",account!=null,"mustChangePassword",account!=null && account.mustChangePassword(),
             "admin",authentication.getAuthorities().stream().anyMatch(role->role.getAuthority().equals("ROLE_ADMIN")),
-            "team",account==null?operator:account.team(),"spaceName",account==null?"":account.spaceName());
+            "team",account!=null && account.team(),"spaceName",account==null?"":account.spaceName());
     }
 }

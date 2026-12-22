@@ -44,6 +44,6 @@ class ApplicationTest {
         mvc.perform(get("/api/auth/options").secure(true)).andExpect(jsonPath("$.registration").value(false));
         mvc.perform(post("/api/auth/register").secure(true).with(csrf()).contentType("application/json")
             .content("{\"phone\":\"13812345678\",\"username\":\"someone\",\"password\":\"password-1\"}")).andExpect(status().isForbidden());
-        mvc.perform(get("/api/admin/operator/accounts").secure(true).with(user(ADMIN))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/operator/accounts").secure(true).with(user(ADMIN))).andExpect(status().isNotFound());
     }
 }

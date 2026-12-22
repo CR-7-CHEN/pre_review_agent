@@ -4,24 +4,21 @@ import dev.prreview.admin.*;
 import dev.prreview.review.JobQueue;
 import dev.prreview.space.SpaceRegistry;
 import dev.prreview.storage.*;
-import org.slf4j.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.*;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** 注册账号的注册、登录查找、改密、注销，以及平台运维对账号的管理。未启用数据库时只有环境变量里的管理员。 */
+/** 注册账号的注册、登录查找、改密和注销。未启用数据库时只有环境变量里的默认账号。 */
 @Service
 public class AccountService {
-    private static final Logger LOG = LoggerFactory.getLogger(AccountService.class);
     private static final Pattern PHONE = Pattern.compile("1[3-9][0-9]{9}");
     private static final Pattern USERNAME = Pattern.compile("[\\p{IsHan}A-Za-z0-9_]{2,20}");
     private static final Pattern TEAM_NAME = Pattern.compile("[^\\p{Cntrl}]{2,30}");
@@ -30,14 +27,10 @@ public class AccountService {
     /** 去掉了容易看错的 0、O、1、l、I。 */
     private static final String TEMPORARY = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 
-    public record View(int id, String username, String phone, int spaceId, String spaceName, String spaceType, String role,
-                       boolean active, boolean spaceActive, long createdAt) {}
-    public record PageView(List<View> items, int total, int page, int size) {}
-
     private final AccountStore store;
     private final SecretCipher cipher;
     private final JobQueue queue;
-    private final String operator;
+    private final String deployer;
     private final boolean registration;
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
     private final AttemptWindow submissions, registrations, inviteGuesses, passwordChecks;
@@ -51,8 +44,8 @@ public class AccountService {
         store = spaces.first().db() == null ? null : spaces.first().db().accounts();
         cipher = new SecretCipher(env.getProperty("APP_MASTER_KEY"));
         this.queue = queue;
-        operator = env.getProperty("APP_ADMIN_USERNAME", "").trim();
-        registration = store != null && env.getProperty("APP_REGISTRATION_ENABLED", Boolean.class, false);
+        deployer = env.getProperty("APP_ADMIN_USERNAME", "").trim();
+        registration = store != null && env.getProperty("APP_REGISTRATION_ENABLED", Boolean.class, true);
         submissions = new AttemptWindow(30, Duration.ofHours(1), clock);
         registrations = new AttemptWindow(5, Duration.ofHours(1), clock);
         inviteGuesses = new AttemptWindow(10, Duration.ofHours(1), clock);
@@ -95,7 +88,7 @@ public class AccountService {
         if (!PHONE.matcher(phone).matches()) throw invalid("请填写 11 位手机号");
         if (!USERNAME.matcher(username).matches()) throw invalid("用户名为 2 到 20 个字符，可用中文、字母、数字和下划线");
         if (DIGITS.matcher(username).matches()) throw invalid("用户名不能是纯数字");
-        if (username.equalsIgnoreCase(operator)) throw taken("用户名已被使用");
+        if (username.equalsIgnoreCase(deployer)) throw taken("用户名已被使用");
         requirePassword(input.password(), username, phone);
         boolean joining = mode == RegisterInput.Mode.JOIN_TEAM;
         if (!submissions.tryAcquire(address) || !joining && !registrations.tryAcquire(address)) throw tooMany("注册过于频繁，请稍后再试");
@@ -124,7 +117,7 @@ public class AccountService {
     }
 
     private void requireUnused(String username, String phone) {
-        if (username.equalsIgnoreCase(operator) || store.findByUsername(username).isPresent()) throw taken("用户名已被使用");
+        if (username.equalsIgnoreCase(deployer) || store.findByUsername(username).isPresent()) throw taken("用户名已被使用");
         if (store.findByPhoneHash(phoneHash(phone)).isPresent()) throw taken("手机号已注册");
     }
 
@@ -159,22 +152,6 @@ public class AccountService {
         }
     }
 
-    public PageView page(int page, int size, String keyword) {
-        if (page < 1 || size < 1 || size > 50 || page > 1_000_000) throw invalid("分页参数错误");
-        requireStore();
-        String text = keyword == null ? "" : keyword.strip();
-        var result = store.page(page, size, text, PHONE.matcher(text).matches() ? phoneHash(text) : null);
-        return new PageView(result.items().stream().map(this::view).toList(), result.total(), page, size);
-    }
-
-    /** 返回一次性临时密码，数据库只保存哈希，之后无法再查看。 */
-    public String resetPassword(int id) {
-        var account = requireAccount(id);
-        if (account.role() != AccountStore.Role.ADMIN) throw invalid("员工的密码由所在团队的管理员重置");
-        LOG.info("平台运维重置了账号 {} 的密码", id);
-        return issueTemporaryPassword(account);
-    }
-
     String issueTemporaryPassword(AccountStore.Row account) {
         String password;
         do password = randomText(TEMPORARY, 12); while (password.equalsIgnoreCase(account.username()));
@@ -187,19 +164,6 @@ public class AccountService {
         StringBuilder text = new StringBuilder(length);
         for (int i = 0; i < length; i++) text.append(alphabet.charAt(random.nextInt(alphabet.length())));
         return text.toString();
-    }
-
-    public void setActive(int id, boolean active) {
-        requireAccount(id);
-        store.setActive(id, active);
-        LOG.info("平台运维{}了账号 {}", active ? "恢复" : "停用", id);
-    }
-
-    public void setSpaceActive(int id, boolean active) throws IOException {
-        requireStore();
-        if (id == DatabaseStore.FIRST_SPACE) throw invalid("首个空间不能停用");
-        if (!queue.setSpaceActive(id, active)) throw new AdminException("NOT_FOUND", "空间不存在");
-        LOG.info("平台运维{}了空间 {}", active ? "恢复" : "停用", id);
     }
 
     private AccountStore.Row verified(AccountPrincipal principal, String password) {
@@ -222,11 +186,6 @@ public class AccountService {
 
     private void requireStore() { if (store == null) throw new AdminException("NOT_FOUND", "未启用多账号"); }
 
-    private View view(AccountStore.Row row) {
-        return new View(row.id(), row.username(), maskedPhone(row), row.spaceId(), row.spaceName(),
-            row.spaceType().name(), row.role().name(), row.active(), row.spaceActive(), row.createdAtMs());
-    }
-
     AccountStore store() {
         requireStore();
         return store;
@@ -241,6 +200,10 @@ public class AccountService {
     String inviteHash(String code) {
         return cipher.fingerprint(code == null ? "" : code.replaceAll("[\\s-]", "").toUpperCase(Locale.ROOT), "team-invite");
     }
+
+    String encryptInvite(String code) { return cipher.encrypt(code, "team-invite-code"); }
+
+    String decryptInvite(String codeCipher) { return cipher.decrypt(codeCipher, "team-invite-code"); }
 
     private String phone(AccountStore.Row row) { return cipher.decrypt(row.phoneCipher(), PHONE_PURPOSE); }
 

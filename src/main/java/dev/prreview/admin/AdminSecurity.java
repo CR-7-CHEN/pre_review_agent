@@ -38,8 +38,8 @@ public class AdminSecurity {
         var encoder=new BCryptPasswordEncoder();
         String hash=encoder.encode(password);
         AccountService accounts=accountProvider.getIfAvailable();
-        // 环境变量里的账号是首个空间的管理员，启用多账号后同时是平台运维账号
-        var roles=accounts!=null && accounts.enabled()?AuthorityUtils.createAuthorityList("ROLE_ADMIN","ROLE_OPERATOR"):AuthorityUtils.createAuthorityList("ROLE_ADMIN");
+        // 环境变量里的账号只管理首个个人空间，不具备跨空间平台运维权限
+        var roles=AuthorityUtils.createAuthorityList("ROLE_ADMIN");
         UserDetailsService users=name->{
             if(username.equalsIgnoreCase(name))return new SpacePrincipal(username,hash,roles,DatabaseStore.FIRST_SPACE);
             var registered=accounts==null?java.util.Optional.<AccountPrincipal>empty():accounts.principal(name);
@@ -102,7 +102,6 @@ public class AdminSecurity {
             .authorizeHttpRequests(auth->auth
                 .requestMatchers(HttpMethod.GET,"/health","/","/login","/index.html","/assets/**","/favicon.svg","/api/auth/csrf","/api/auth/options").permitAll()
                 .requestMatchers(HttpMethod.POST,"/webhook/github","/webhook/gitlab","/webhook/github/*","/webhook/gitlab/*","/api/auth/login","/api/auth/register").permitAll()
-                .requestMatchers("/api/admin/operator/**").hasRole("OPERATOR")
                 .requestMatchers("/api/admin/team/**","/api/admin/team").hasRole("ADMIN")
                 // 员工只能读取和开关仓库，新增的写接口默认只对管理员开放
                 .requestMatchers(HttpMethod.POST,"/api/admin/github/repositories/connect","/api/admin/gitlab/repositories/connect").hasAnyRole("ADMIN","MEMBER")
