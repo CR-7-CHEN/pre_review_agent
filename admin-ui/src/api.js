@@ -2,6 +2,7 @@ export function createApi(
   fetcher = fetch,
   onExpired = () => {},
   base = import.meta.env?.BASE_URL || '/',
+  onForbidden = () => {},
 ) {
   const prefix = base.replace(/\/+$/, '');
   async function send(url, options = {}) {
@@ -37,6 +38,7 @@ export function createApi(
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       if (response.status === 401 && !url.startsWith('/api/auth/')) onExpired();
+      if (response.status === 403 && !url.startsWith('/api/auth/')) onForbidden();
       const timedOut = response.status === 408 || response.status === 504;
       const fallback =
         response.status === 403

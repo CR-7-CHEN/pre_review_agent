@@ -17,6 +17,14 @@ class SettingsServiceTest {
         return new NotificationInput("EMAIL",recipient,
             new SmtpInput("smtp.example.invalid",587,"sender@example.invalid","sender",password,"STARTTLS",false));
     }
+    @Test void turningOffARepositoryKeepsTheWebhookNotification()throws Exception{
+        var settings=open(master);
+        settings.addRepository(dev.prreview.platform.Platform.GITHUB,"owner/repo");
+        settings.saveWebhookNotification(new WebhookNotificationInput(true,"https://hook.example/x","NONE","",false,false));
+        settings.removeRepository(dev.prreview.platform.Platform.GITHUB,"owner/repo");
+        assertTrue(settings.webhookNotificationView().configured());
+        assertTrue(open(master).webhookNotificationView().configured());
+    }
     @Test void missingOrWeakMasterIsRejected(){
         for(String key:List.of("","abc"))assertThrows(IllegalStateException.class,()->open(key));
     }

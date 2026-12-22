@@ -1079,6 +1079,10 @@ small.hint-success {
   color: var(--success);
 }
 
+small.hint-error {
+  color: var(--danger);
+}
+
 .actions {
   display: flex;
   gap: 10px;
@@ -1447,6 +1451,147 @@ legend {
   margin-bottom: 20px;
 }
 
+.login-switch {
+  margin-top: 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.login-switch .ant-btn {
+  padding: 0 2px;
+}
+
+.login.is-registering {
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 64px;
+}
+
+.login.is-registering .login-panel {
+  padding: 28px 30px;
+}
+
+.login.is-registering .login-panel > .sub {
+  margin-bottom: 18px;
+}
+
+.login.is-registering .login-panel .field {
+  margin-bottom: 14px;
+}
+
+.login.is-registering .login-panel .field small {
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.login-panel .ant-input,
+.login-panel .ant-input-affix-wrapper {
+  border-radius: 9px;
+}
+
+.register-types.ant-radio-group {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 18px;
+  background: var(--elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.register-types .ant-radio-button-wrapper {
+  flex: 1;
+  height: 34px;
+  line-height: 32px;
+  text-align: center;
+  padding-inline: 8px;
+  border: 1px solid transparent !important;
+  border-radius: 7px !important;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none !important;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.register-types .ant-radio-button-wrapper::before {
+  display: none !important;
+}
+
+.register-types .ant-radio-button-wrapper:hover {
+  color: var(--text);
+}
+
+.register-types .ant-radio-button-wrapper-checked {
+  background: var(--surface) !important;
+  color: var(--accent) !important;
+  font-weight: 600;
+  border-color: var(--border-subtle) !important;
+  box-shadow: var(--shadow-sm) !important;
+}
+
+.invite-copy {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.invite-copy > span:nth-child(3) {
+  margin-top: 10px;
+}
+
+.platform-tip {
+  margin-top: 12px;
+}
+
+.repo-change {
+  color: var(--muted);
+}
+
+.register-notice {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.forced-password {
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 48px 20px;
+}
+
+.account-button {
+  border: 0;
+  cursor: pointer;
+}
+
+.account-button:hover {
+  color: var(--text);
+}
+
+.account-tip {
+  margin-bottom: 16px;
+}
+
+.account-warning {
+  margin-bottom: 16px;
+  color: var(--danger);
+  line-height: 1.7;
+}
+
+.temporary-password {
+  font-size: 18px;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .ant-empty-description {
   max-width: 440px;
   margin: auto !important;
@@ -1472,7 +1617,8 @@ legend {
     flex: 0 0 auto;
     min-width: 150px;
   }
-  .login {
+  .login,
+  .login.is-registering {
     grid-template-columns: 1fr;
     gap: 36px;
   }

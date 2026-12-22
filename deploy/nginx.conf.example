@@ -22,7 +22,7 @@ server {
     proxy_set_header Connection "";
     proxy_http_version 1.1;
 
-    location ~ ^/(?:$|index\.html$|login$|admin/?$|favicon\.svg$|health$|webhook/(?:github|gitlab)$|assets/|api/(?:auth|admin)/) {
+    location ~ ^/(?:$|index\.html$|login$|admin/?$|favicon\.svg$|health$|webhook/(?:github|gitlab)(?:/[0-9a-f]+)?$|assets/|api/(?:auth|admin)/) {
         proxy_pass http://127.0.0.1:8080;
     }
     location / {

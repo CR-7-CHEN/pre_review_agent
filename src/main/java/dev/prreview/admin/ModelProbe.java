@@ -7,6 +7,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import dev.prreview.outbound.OutboundGuard;
 
 @Service
 public class ModelProbe {
@@ -16,13 +17,14 @@ public class ModelProbe {
         this.mapper=mapper;
         this.client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
     }
-    public ProbeResult test(ModelSettings settings) {
+    public ProbeResult test(ModelSettings settings) { return test(settings,OutboundGuard.UNRESTRICTED); }
+    public ProbeResult test(ModelSettings settings,OutboundGuard outbound) {
         try {
             byte[] body=mapper.writeValueAsBytes(Map.of("model",settings.modelId(),"messages",List.of(Map.of("role","user","content","Reply OK")),"stream",false));
             var request=HttpRequest.newBuilder(URI.create(settings.origin()+settings.endpointPath()))
                 .timeout(Duration.ofSeconds(30)).header("Authorization","Bearer "+settings.apiKey())
                 .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
-            var response=BoundedHttp.send(client,request);
+            var response=HttpSender.of(outbound,client).send(request,65536);
             return classify(response.statusCode(),new String(response.body(),StandardCharsets.UTF_8));
         } catch(HttpTimeoutException e) { return ProbeResult.failure("TIMEOUT","模型连接或响应超时"); }
         catch(BoundedHttp.TooLarge e) { return ProbeResult.failure("INVALID_RESPONSE","服务返回了超大响应，请核对模型地址"); }

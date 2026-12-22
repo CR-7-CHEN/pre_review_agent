@@ -3,10 +3,12 @@ package dev.prreview.agent;
 import com.fasterxml.jackson.databind.*;
 import dev.prreview.admin.ModelSettings;
 import dev.prreview.finding.*;
+import dev.prreview.outbound.OutboundGuard;
 import dev.prreview.tools.ReviewTools;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.*;
 import io.agentscope.core.model.*;
+import io.agentscope.core.model.transport.OkHttpTransport;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
@@ -25,9 +27,14 @@ public class ModelReview {
     private final ModelGate gate;
     public ModelReview(ObjectMapper mapper){this(mapper,ModelGate.unlimited());}
     public ModelReview(ObjectMapper mapper,ModelGate gate){this.mapper=mapper;this.gate=gate;}
-    public static Model model(ModelSettings settings) {
-        return OpenAIChatModel.builder().apiKey(settings.apiKey()).modelName(settings.modelId())
-            .baseUrl(settings.origin()).endpointPath(settings.endpointPath()).stream(false).build();
+    private static final OkHttpTransport TRANSPORT=new OkHttpTransport();
+    public static Model model(ModelSettings settings) { return model(settings,OutboundGuard.UNRESTRICTED); }
+    public static Model model(ModelSettings settings,OutboundGuard outbound) {
+        var builder=OpenAIChatModel.builder().apiKey(settings.apiKey()).modelName(settings.modelId())
+            .baseUrl(settings.origin()).endpointPath(settings.endpointPath()).stream(false);
+        if(outbound.restricted())
+            builder.httpTransport(new OkHttpTransport(outbound.apply(TRANSPORT.getClient().newBuilder()).build(),TRANSPORT.getConfig()));
+        return builder.build();
     }
     public Findings run(Model delegate,ReviewTools tools,Path data,String rules,String session,Object previous,
                         int rounds,Duration timeout,AtomicInteger calls,AgentStateStore state)throws Exception {

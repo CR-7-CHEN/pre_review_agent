@@ -517,7 +517,7 @@ class PlatformOnboardingTest {
         org.mockito.Mockito.when(client.sendAsync(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
             .thenReturn(java.util.concurrent.CompletableFuture.failedFuture(new java.net.http.HttpTimeoutException("request timed out")))
             .thenReturn(java.util.concurrent.CompletableFuture.failedFuture(new IOException("wrapped", new java.net.SocketTimeoutException("read timed out"))));
-        var onboarding = new PlatformOnboarding(settings, mapper, URI.create("https://api.github.com/"), null, client);
+        var onboarding = new PlatformOnboarding(settings, mapper, URI.create("https://api.github.com/"), null, HttpSender.of(client));
         var mvc = MockMvcBuilders.standaloneSetup(
             new SettingsController(settings, mock(ModelProbe.class), mock(NotificationService.class), onboarding)).build();
 

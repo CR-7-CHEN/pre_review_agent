@@ -4,7 +4,7 @@ import { Button, ConfigProvider, Input, Tabs, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { createApi } from './api.js';
 import { createTokens, darkColors, lightColors } from './theme.js';
-import { Brand, Field, Load, Note, Panel, StatusPill, useLoad } from './common.jsx';
+import { Brand, Field, Load, Note, Panel, StatusPill, ToastProvider, useLoad } from './common.jsx';
 import {
   ModelForm,
   NotificationForm,
@@ -12,10 +12,13 @@ import {
   WebhookNotificationForm,
 } from './Settings.jsx';
 import Rules from './Rules.jsx';
+import { AccountDialog, PasswordForm, RegisterForm } from './Account.jsx';
+import { inviteFromHash, registerTypes } from './account.js';
 import './style.css';
 
 const Reviews = lazy(() => import('./Reviews.jsx'));
 const Verifications = lazy(() => import('./Verifications.jsx'));
+const Members = lazy(() => import('./Members.jsx'));
 
 const THEME_STORAGE_KEY = 'pr-review-theme';
 
@@ -45,7 +48,21 @@ function Login({ api, onLogin, notice, mode, onToggleTheme }) {
   const [user, setUser] = useState(''),
     [pass, setPass] = useState(''),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState(null);
+    [error, setError] = useState(null),
+    [options, setOptions] = useState({}),
+    [invite] = useState(() => inviteFromHash(window.location.hash)),
+    [registering, setRegistering] = useState(Boolean(invite));
+  useEffect(() => {
+    let current = true;
+    // 读不到时只是不显示注册入口，不影响登录
+    api
+      .get('/api/auth/options')
+      .then((result) => current && setOptions(result))
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [api]);
   async function submit(e) {
     e.preventDefault();
     setBusy(true);
@@ -66,7 +83,7 @@ function Login({ api, onLogin, notice, mode, onToggleTheme }) {
         <Brand />
         <ThemeToggle mode={mode} onToggle={onToggleTheme} />
       </div>
-      <main className="login">
+      <main className={registering ? 'login is-registering' : 'login'}>
         <div className="login-intro">
           <span className="login-eyebrow">CODE REVIEW CONSOLE</span>
           <h1>
@@ -84,50 +101,105 @@ function Login({ api, onLogin, notice, mode, onToggleTheme }) {
           </ul>
         </div>
         <section className="login-panel">
-          <h2>登录管理台</h2>
-          <p className="sub">使用部署时设置的管理员账号登录。</p>
-          <form onSubmit={submit}>
-            <Field id="username" label="用户名">
-              <Input
-                id="username"
-                autoComplete="username"
-                autoFocus
-                required
-                value={user}
-                onChange={(e) => setUser(e.target.value)}
-                placeholder="输入管理员用户名"
-              />
-            </Field>
-            <Field id="login-pass" label="密码">
-              <Input
-                id="login-pass"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={pass}
-                onChange={(e) => setPass(e.target.value)}
-                placeholder="输入密码"
-              />
-            </Field>
-            <Button
-              type="primary"
-              htmlType="submit"
-              block
-              size="large"
-              loading={busy}
-            >
-              登录
-            </Button>
-            <Note
-              value={
-                error
-                  ? { kind: 'error', text: error }
-                  : notice
-                    ? { kind: 'warning', text: notice }
-                    : null
-              }
+          {registering ? (
+            <RegisterForm
+              api={api}
+              options={options}
+              invite={invite}
+              onRegistered={onLogin}
+              onCancel={() => setRegistering(false)}
             />
-          </form>
+          ) : (
+            <>
+              <h2>登录管理台</h2>
+              <p className="sub">{options.accounts ? '使用手机号或用户名登录。' : '使用部署时设置的管理员账号登录。'}</p>
+              <form onSubmit={submit}>
+                <Field id="username" label={options.accounts ? '手机号或用户名' : '用户名'}>
+                  <Input
+                    id="username"
+                    autoComplete="username"
+                    autoFocus
+                    required
+                    value={user}
+                    onChange={(e) => setUser(e.target.value)}
+                    placeholder={options.accounts ? '输入手机号或用户名' : '输入管理员用户名'}
+                  />
+                </Field>
+                <Field id="login-pass" label="密码">
+                  <Input
+                    id="login-pass"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={pass}
+                    onChange={(e) => setPass(e.target.value)}
+                    placeholder="输入密码"
+                  />
+                </Field>
+                <Button
+                  type="primary"
+                  htmlType="submit"
+                  block
+                  size="large"
+                  loading={busy}
+                >
+                  登录
+                </Button>
+                <Note
+                  value={
+                    error
+                      ? { kind: 'error', text: error }
+                      : notice
+                        ? { kind: 'warning', text: notice }
+                        : null
+                  }
+                />
+              </form>
+              {registerTypes(options).length > 0 && (
+                <p className="login-switch">
+                  {options.registration ? '还没有账号？' : '有团队邀请码？'}
+                  <Button type="link" onClick={() => setRegistering(true)}>
+                    {options.registration ? '注册' : '加入团队'}
+                  </Button>
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function ForcedPassword({ api, session, onSession, onLogout, mode, onToggleTheme }) {
+  return (
+    <div className="login-shell">
+      <div className="login-topbar">
+        <Brand />
+        <ThemeToggle mode={mode} onToggle={onToggleTheme} />
+      </div>
+      <main className="forced-password">
+        <section className="login-panel">
+          <h2>设置新密码</h2>
+          <p className="sub">你正在使用临时密码，设置新密码后才能继续。</p>
+          <PasswordForm
+            api={api}
+            username={session.username}
+            currentLabel="临时密码"
+            submitText="保存并进入"
+            onChanged={onSession}
+          />
+          <p className="login-switch">
+            <Button
+              type="link"
+              onClick={async () => {
+                await api.logout().catch(() => {});
+                onLogout();
+              }}
+            >
+              退出登录
+            </Button>
+          </p>
         </section>
       </main>
     </div>
@@ -146,7 +218,10 @@ function OverviewCard({ label, value, detail, tone, onClick }) {
   );
 }
 
-function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
+function Workspace({ api, session, onSession, onLogout, mode, onToggleTheme }) {
+  const [accountOpen, setAccountOpen] = useState(false);
+  // 只决定界面显示什么，权限由后端判断
+  const readOnly = !session.admin;
   const [nav, setNav] = useState('reviews');
   const [settingsTab, setSettingsTab] = useState('platforms');
   const [rulesDirty, setRulesDirty] = useState(false);
@@ -209,13 +284,14 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
           : '未开启';
   const notifyDetail =
     emailReady && webhookReady
-      ? `${notification.data.recipient} · 已接入 Grok Bot Webhook`
+      ? [notification.data.recipient, '已接入 Grok Bot Webhook'].filter(Boolean).join(' · ')
       : webhookReady
         ? '已开启 Webhook 推送（Grok Bot）'
         : emailReady
-          ? notification.data.recipient
+          ? notification.data.recipient || '评审结果会发送到团队邮箱'
           : '可选配置，未开启不影响 PR 评论';
   const needsSetup =
+    !readOnly &&
     !github.loading &&
     !model.loading &&
     !repositories.loading &&
@@ -231,6 +307,7 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
     { key: 'verifications', label: '复查记录' },
     { key: 'rules', label: '评审规则', dot: rulesDirty ? 'warning' : null },
     { key: 'settings', label: '系统配置', dot: needsSetup ? 'accent' : null },
+    ...(session.team && session.admin ? [{ key: 'members', label: '成员管理' }] : []),
   ];
 
   const settingsMenu = [
@@ -284,13 +361,33 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
           </div>
           <div className="account">
             <ThemeToggle mode={mode} onToggle={onToggleTheme} />
-            <span className="account-name">{session.username}</span>
+            {session.selfManaged ? (
+              <button
+                type="button"
+                className="account-name account-button"
+                title={(session.team ? session.spaceName + ' · ' : '') + '修改密码或注销账号'}
+                onClick={() => setAccountOpen(true)}
+              >
+                {session.username}
+              </button>
+            ) : (
+              <span className="account-name">{session.username}</span>
+            )}
             <Button size="small" onClick={logout} loading={busy}>
               退出
             </Button>
           </div>
         </div>
       </header>
+
+      <AccountDialog
+        api={api}
+        session={session}
+        open={accountOpen}
+        onClose={() => setAccountOpen(false)}
+        onSession={onSession}
+        onDeleted={onLogout}
+      />
 
       <main className="workspace">
         <Note value={error ? { kind: 'error', text: error } : null} />
@@ -362,9 +459,16 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
           </Suspense>
         )}
 
+        {nav === 'members' && (
+          <Suspense fallback={<div className="load">正在加载成员…</div>}>
+            <Members api={api} onDissolved={onLogout} onOpenAccount={() => setAccountOpen(true)} />
+          </Suspense>
+        )}
+
         <div hidden={nav !== 'rules'}>
           <Rules
             api={api}
+            readOnly={readOnly}
             active={nav === 'rules'}
             onDirtyChange={setRulesDirty}
           />
@@ -420,6 +524,8 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
                               <PlatformForm
                                 api={api}
                                 platform="github"
+                                readOnly={readOnly}
+                                team={session.team}
                                 initial={data}
                                 onConfigChange={github.setData}
                                 onRepositoriesChange={(list) =>
@@ -441,6 +547,8 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
                               <PlatformForm
                                 api={api}
                                 platform="gitlab"
+                                readOnly={readOnly}
+                                team={session.team}
                                 initial={data}
                                 onConfigChange={gitlab.setData}
                                 onRepositoriesChange={(list) =>
@@ -472,11 +580,17 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
                 >
                   <Load state={model}>
                     {(data) => (
-                      <ModelForm
-                        api={api}
-                        initial={data}
-                        onSaved={model.setData}
-                      />
+                      readOnly ? (
+                        <p className="sub">
+                          {data.configured ? `团队使用的模型：${data.modelId}` : '团队还没有配置模型，请联系团队管理员。'}
+                        </p>
+                      ) : (
+                        <ModelForm
+                          api={api}
+                          initial={data}
+                          onSaved={model.setData}
+                        />
+                      )
                     )}
                   </Load>
                 </Panel>
@@ -496,11 +610,15 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
                 >
                   <Load state={webhookNotification}>
                     {(data) => (
-                      <WebhookNotificationForm
-                        api={api}
-                        initial={data}
-                        onSaved={webhookNotification.setData}
-                      />
+                      readOnly ? (
+                        <p className="sub">由团队管理员配置。</p>
+                      ) : (
+                        <WebhookNotificationForm
+                          api={api}
+                          initial={data}
+                          onSaved={webhookNotification.setData}
+                        />
+                      )
                     )}
                   </Load>
                 </Panel>
@@ -515,11 +633,15 @@ function Workspace({ api, session, onLogout, mode, onToggleTheme }) {
                 >
                   <Load state={notification}>
                     {(data) => (
-                      <NotificationForm
-                        api={api}
-                        initial={data}
-                        onSaved={notification.setData}
-                      />
+                      readOnly ? (
+                        <p className="sub">由团队管理员配置。</p>
+                      ) : (
+                        <NotificationForm
+                          api={api}
+                          initial={data}
+                          onSaved={notification.setData}
+                        />
+                      )
                     )}
                   </Load>
                 </Panel>
@@ -537,7 +659,8 @@ function App() {
   const [session, setSession] = useState(undefined),
     [notice, setNotice] = useState(''),
     [error, setError] = useState(null),
-    [attempt, setAttempt] = useState(0);
+    [attempt, setAttempt] = useState(0),
+    [forbidden, setForbidden] = useState(0);
 
   useEffect(() => {
     document.documentElement.dataset.theme = mode;
@@ -559,10 +682,15 @@ function App() {
 
   const api = useMemo(
     () =>
-      createApi(fetch, () => {
-        setSession(null);
-        setNotice('会话已过期，请重新登录。');
-      }),
+      createApi(
+        fetch,
+        () => {
+          setSession(null);
+          setNotice('会话已过期，请重新登录。');
+        },
+        undefined,
+        () => setForbidden((count) => count + 1),
+      ),
     [],
   );
 
@@ -581,6 +709,15 @@ function App() {
       current = false;
     };
   }, [api, attempt]);
+
+  // 角色可能刚被管理员改过，被拒绝时重新读取身份，让界面跟上
+  useEffect(() => {
+    if (!forbidden) return;
+    api
+      .get('/api/auth/session')
+      .then((next) => setSession((current) => current && next))
+      .catch(() => {});
+  }, [api, forbidden]);
 
   return (
     <ConfigProvider
@@ -604,6 +741,7 @@ function App() {
         },
       }}
     >
+      <ToastProvider>
       {session === undefined ? (
         <div className="startup">
           <Brand />
@@ -623,10 +761,24 @@ function App() {
             <p>正在连接工作区…</p>
           )}
         </div>
-      ) : session ? (
-        <Workspace
+      ) : session?.mustChangePassword ? (
+        <ForcedPassword
           api={api}
           session={session}
+          mode={mode}
+          onToggleTheme={toggleTheme}
+          onSession={setSession}
+          onLogout={() => {
+            setSession(null);
+            setNotice('');
+          }}
+        />
+      ) : session ? (
+        <Workspace
+          key={session.admin ? 'admin' : 'member'}
+          api={api}
+          session={session}
+          onSession={setSession}
           mode={mode}
           onToggleTheme={toggleTheme}
           onLogout={() => {
@@ -641,11 +793,14 @@ function App() {
           mode={mode}
           onToggleTheme={toggleTheme}
           onLogin={(s) => {
+            // 去掉地址里的邀请码
+            if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
             setSession(s);
             setNotice('');
           }}
         />
       )}
+      </ToastProvider>
     </ConfigProvider>
   );
 }

@@ -30,14 +30,48 @@ public class DatabaseStore {
     private static final TypeReference<Map<String, FindingFilter.RuleStat>> STATS_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<SubagentReview.SubagentMetric>> SUBAGENTS_TYPE = new TypeReference<>() {};
 
+    public static final int FIRST_SPACE = 1;
+
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final ObjectMapper mapper;
+    private final int spaceId;
 
     public DatabaseStore(DataSource dataSource, ObjectMapper mapper) {
-        this.jdbc = new JdbcTemplate(dataSource);
-        this.tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        this(new JdbcTemplate(dataSource), new TransactionTemplate(new DataSourceTransactionManager(dataSource)), mapper, FIRST_SPACE);
+    }
+
+    private DatabaseStore(JdbcTemplate jdbc, TransactionTemplate tx, ObjectMapper mapper, int spaceId) {
+        this.jdbc = jdbc;
+        this.tx = tx;
         this.mapper = mapper;
+        this.spaceId = spaceId;
+    }
+
+    /** 同一数据库、只读写指定空间的视图；本类所有业务查询都按 spaceId 过滤，调用方不用自己加条件。 */
+    public DatabaseStore forSpace(int id) {
+        if (id < FIRST_SPACE) throw new IllegalArgumentException("无效的空间编号");
+        return id == spaceId ? this : new DatabaseStore(jdbc, tx, mapper, id);
+    }
+
+    public int spaceId() { return spaceId; }
+
+    public SpaceStore spaces() { return new SpaceStore(jdbc); }
+
+    public AccountStore accounts() { return new AccountStore(jdbc, tx); }
+
+    /** 清除本空间的全部数据，中断后可以重来。空间只留一条不含信息的占位，避免编号被新空间重复使用。 */
+    public void deleteSpaceData() {
+        if (spaceId == FIRST_SPACE) throw new IllegalStateException("首个空间不能删除");
+        String reviews = "(SELECT id FROM review_records WHERE space_id = ?)";
+        jdbc.update("DELETE FROM review_verifications WHERE review_id IN " + reviews, spaceId);
+        jdbc.update("DELETE FROM review_rule_stats WHERE review_id IN " + reviews, spaceId);
+        for (String table : List.of("review_records", "notification_outbox", "pr_sessions", "pr_states", "review_rules", "agent_states",
+                "team_invites", "repository_changes"))
+            jdbc.update("DELETE FROM " + table + " WHERE space_id = ?", spaceId);
+        for (String table : List.of("job_queue_state", "app_settings"))
+            jdbc.update("DELETE FROM " + table + " WHERE id = ?", spaceId);
+        spaces().markPurged(spaceId);
     }
 
     public void initializeSchema() throws IOException {
@@ -46,27 +80,29 @@ public class DatabaseStore {
             String trimmed = statement.trim();
             if (!trimmed.isEmpty()) jdbc.execute(trimmed);
         }
+        new SpaceSchemaUpgrade(jdbc).run();
     }
 
     // ---- Settings ----
 
     public Optional<String> loadSettings() {
         List<String> rows = jdbc.query(
-            "SELECT payload FROM app_settings WHERE id = 1",
-            (rs, i) -> rs.getString(1));
+            "SELECT payload FROM app_settings WHERE id = ?",
+            (rs, i) -> rs.getString(1),
+            spaceId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
     public void saveSettings(String json) {
         tx.executeWithoutResult(status -> upsertRow(
-            () -> jdbc.update("UPDATE app_settings SET payload = ? WHERE id = 1", json),
-            () -> jdbc.update("INSERT INTO app_settings (id, payload) VALUES (1, ?)", json)));
+            () -> jdbc.update("UPDATE app_settings SET payload = ? WHERE id = ?", json, spaceId),
+            () -> jdbc.update("INSERT INTO app_settings (id, payload) VALUES (?, ?)", spaceId, json)));
     }
 
     // ---- Reviews, Verifications & Rule Stats ----
 
     public boolean reviewExists(String id) {
-        List<Integer> rows = jdbc.query("SELECT 1 FROM review_records WHERE id = ?", (rs, i) -> rs.getInt(1), id);
+        List<Integer> rows = jdbc.query("SELECT 1 FROM review_records WHERE id = ? AND space_id = ?", (rs, i) -> rs.getInt(1), id, spaceId);
         return !rows.isEmpty();
     }
 
@@ -106,17 +142,17 @@ public class DatabaseStore {
                     "UPDATE review_records SET platform=?, gitlab_origin=?, repository=?, pr_number=?, head_sha=?, " +
                     "source_branch=?, target_branch=?, status=?, started_at=?, started_at_ms=?, duration_ms=?, " +
                     "model_calls=?, finding_count=?, verification_count=?, failure_text=?, findings_json=?, " +
-                    "discarded_json=?, rule_stats_json=?, subagents_json=? WHERE id=?",
+                    "discarded_json=?, rule_stats_json=?, subagents_json=? WHERE id=? AND space_id=?",
                     r.platform(), r.gitlabOrigin(), r.repository(), r.number(), r.head(),
                     r.sourceBranch(), r.targetBranch(), r.status(), r.startedAt(), startedMs, r.durationMs(),
                     r.modelCalls(), r.findingCount(), verifications.size(), failureText, findingsJson,
-                    discardedJson, ruleStatsJson, subagentsJson, r.id()),
+                    discardedJson, ruleStatsJson, subagentsJson, r.id(), spaceId),
                 () -> jdbc.update(
-                    "INSERT INTO review_records (id, platform, gitlab_origin, repository, pr_number, head_sha, " +
+                    "INSERT INTO review_records (space_id, id, platform, gitlab_origin, repository, pr_number, head_sha, " +
                     "source_branch, target_branch, status, started_at, started_at_ms, duration_ms, model_calls, " +
                     "finding_count, verification_count, failure_text, findings_json, discarded_json, rule_stats_json, subagents_json) " +
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    r.id(), r.platform(), r.gitlabOrigin(), r.repository(), r.number(), r.head(),
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    spaceId, r.id(), r.platform(), r.gitlabOrigin(), r.repository(), r.number(), r.head(),
                     r.sourceBranch(), r.targetBranch(), r.status(), r.startedAt(), startedMs, r.durationMs(),
                     r.modelCalls(), r.findingCount(), verifications.size(), failureText, findingsJson,
                     discardedJson, ruleStatsJson, subagentsJson));
@@ -142,9 +178,9 @@ public class DatabaseStore {
         List<Archive.Record> rows = jdbc.query(
             "SELECT id, platform, gitlab_origin, repository, pr_number, head_sha, source_branch, target_branch, " +
             "status, started_at, duration_ms, model_calls, finding_count, failure_text, findings_json, " +
-            "discarded_json, rule_stats_json, subagents_json FROM review_records WHERE id = ?",
+            "discarded_json, rule_stats_json, subagents_json FROM review_records WHERE id = ? AND space_id = ?",
             (rs, i) -> readRecordRow(rs, loadVerificationsFor(id)),
-            id);
+            id, spaceId);
         if (rows.isEmpty()) return Optional.empty();
         Archive.Record r = rows.get(0);
         String prState = loadPrState(Archive.prKey(r)).orElse(r.prState());
@@ -153,9 +189,10 @@ public class DatabaseStore {
 
     public Optional<Verification> findVerification(String reviewId, int index) {
         List<String> rows = jdbc.query(
-            "SELECT payload_json FROM review_verifications WHERE review_id = ? AND item_index = ?",
+            "SELECT v.payload_json FROM review_verifications v JOIN review_records r ON v.review_id = r.id " +
+            "WHERE v.review_id = ? AND v.item_index = ? AND r.space_id = ?",
             (rs, i) -> rs.getString(1),
-            reviewId, index);
+            reviewId, index, spaceId);
         if (rows.isEmpty()) return Optional.empty();
         return Optional.of(readJson(rows.get(0), Verification.class));
     }
@@ -163,37 +200,41 @@ public class DatabaseStore {
     public List<Archive.Record> listReviews() {
         Map<String, List<Verification>> allVerifications = new HashMap<>();
         jdbc.query(
-            "SELECT review_id, payload_json FROM review_verifications ORDER BY review_id, item_index ASC",
+            "SELECT v.review_id, v.payload_json FROM review_verifications v JOIN review_records r ON v.review_id = r.id " +
+            "WHERE r.space_id = ? ORDER BY v.review_id, v.item_index ASC",
             rs -> {
                 String reviewId = rs.getString(1);
                 Verification v = readJson(rs.getString(2), Verification.class);
                 allVerifications.computeIfAbsent(reviewId, k -> new ArrayList<>()).add(v);
-            });
+            },
+            spaceId);
         Map<String, String> states = loadPrStates();
         return jdbc.query(
             "SELECT id, platform, gitlab_origin, repository, pr_number, head_sha, source_branch, target_branch, " +
             "status, started_at, duration_ms, model_calls, finding_count, failure_text, findings_json, " +
-            "discarded_json, rule_stats_json, subagents_json FROM review_records ORDER BY started_at_ms DESC, id ASC",
+            "discarded_json, rule_stats_json, subagents_json FROM review_records WHERE space_id = ? ORDER BY started_at_ms DESC, id ASC",
             (rs, i) -> {
                 String id = rs.getString("id");
                 Archive.Record r = readRecordRow(rs, allVerifications.getOrDefault(id, List.of()));
                 return r.withPrState(states.getOrDefault(Archive.prKey(r), r.prState()));
-            });
+            },
+            spaceId);
     }
 
     public Map<String, Object> pageReviews(int page, int size, String status, String keyword) {
         String query = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
-        StringBuilder where = new StringBuilder(" WHERE status <> 'CANCELLED'");
+        StringBuilder where = new StringBuilder(" WHERE space_id = ? AND status <> 'CANCELLED'");
         List<Object> params = new ArrayList<>();
+        params.add(spaceId);
         if (status != null && !"ALL".equals(status)) {
             where.append(" AND status = ?");
             params.add(status);
         }
         if (!query.isEmpty()) {
             String like = "%" + escapeLike(query) + "%";
-            where.append(" AND (LOWER(repository) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(source_branch,'')) LIKE ? ESCAPE '\\' " +
-                "OR LOWER(COALESCE(target_branch,'')) LIKE ? ESCAPE '\\' OR CAST(pr_number AS CHAR) LIKE ? ESCAPE '\\' " +
-                "OR LOWER(head_sha) LIKE ? ESCAPE '\\' OR LOWER(failure_text) LIKE ? ESCAPE '\\')");
+            where.append(" AND (LOWER(repository) LIKE ? ESCAPE '!' OR LOWER(COALESCE(source_branch,'')) LIKE ? ESCAPE '!' " +
+                "OR LOWER(COALESCE(target_branch,'')) LIKE ? ESCAPE '!' OR CAST(pr_number AS CHAR) LIKE ? ESCAPE '!' " +
+                "OR LOWER(head_sha) LIKE ? ESCAPE '!' OR LOWER(failure_text) LIKE ? ESCAPE '!')");
             for (int k = 0; k < 6; k++) params.add(like);
         }
 
@@ -225,8 +266,9 @@ public class DatabaseStore {
 
     public Map<String, Object> pageVerifications(int page, int size, String status, String keyword, String reviewId) {
         String query = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
-        StringBuilder baseWhere = new StringBuilder(" WHERE 1=1");
+        StringBuilder baseWhere = new StringBuilder(" WHERE r.space_id = ?");
         List<Object> baseParams = new ArrayList<>();
+        baseParams.add(spaceId);
         if (reviewId != null) {
             baseWhere.append(" AND v.review_id = ?");
             baseParams.add(reviewId);
@@ -234,16 +276,16 @@ public class DatabaseStore {
         if (!query.isEmpty()) {
             String like = "%" + escapeLike(query) + "%";
             if (reviewId != null) {
-                baseWhere.append(" AND (LOWER(COALESCE(v.rule_id,'')) LIKE ? ESCAPE '\\' " +
-                    "OR LOWER(COALESCE(v.file_path,'')) LIKE ? ESCAPE '\\' " +
-                    "OR LOWER(COALESCE(v.files_json,'')) LIKE ? ESCAPE '\\')");
+                baseWhere.append(" AND (LOWER(COALESCE(v.rule_id,'')) LIKE ? ESCAPE '!' " +
+                    "OR LOWER(COALESCE(v.file_path,'')) LIKE ? ESCAPE '!' " +
+                    "OR LOWER(COALESCE(v.files_json,'')) LIKE ? ESCAPE '!')");
                 for (int k = 0; k < 3; k++) baseParams.add(like);
             } else {
-                baseWhere.append(" AND (LOWER(r.repository) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(r.source_branch,'')) LIKE ? ESCAPE '\\' " +
-                    "OR LOWER(COALESCE(r.target_branch,'')) LIKE ? ESCAPE '\\' OR CAST(r.pr_number AS CHAR) LIKE ? ESCAPE '\\' " +
-                    "OR LOWER(r.head_sha) LIKE ? ESCAPE '\\' OR LOWER(r.failure_text) LIKE ? ESCAPE '\\' " +
-                    "OR LOWER(COALESCE(v.rule_id,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(v.file_path,'')) LIKE ? ESCAPE '\\' " +
-                    "OR LOWER(COALESCE(v.agent,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(v.files_json,'')) LIKE ? ESCAPE '\\')");
+                baseWhere.append(" AND (LOWER(r.repository) LIKE ? ESCAPE '!' OR LOWER(COALESCE(r.source_branch,'')) LIKE ? ESCAPE '!' " +
+                    "OR LOWER(COALESCE(r.target_branch,'')) LIKE ? ESCAPE '!' OR CAST(r.pr_number AS CHAR) LIKE ? ESCAPE '!' " +
+                    "OR LOWER(r.head_sha) LIKE ? ESCAPE '!' OR LOWER(r.failure_text) LIKE ? ESCAPE '!' " +
+                    "OR LOWER(COALESCE(v.rule_id,'')) LIKE ? ESCAPE '!' OR LOWER(COALESCE(v.file_path,'')) LIKE ? ESCAPE '!' " +
+                    "OR LOWER(COALESCE(v.agent,'')) LIKE ? ESCAPE '!' OR LOWER(COALESCE(v.files_json,'')) LIKE ? ESCAPE '!')");
                 for (int k = 0; k < 10; k++) baseParams.add(like);
             }
         }
@@ -305,18 +347,20 @@ public class DatabaseStore {
     public Map<String, FindingFilter.RuleStat> ruleStats() {
         Map<String, FindingFilter.RuleStat> totals = new LinkedHashMap<>();
         jdbc.query(
-            "SELECT rule_id, SUM(triggered_count) AS t_sum, SUM(discarded_count) AS d_sum " +
-            "FROM review_rule_stats GROUP BY rule_id ORDER BY rule_id ASC",
-            rs -> { totals.put(rs.getString(1), new FindingFilter.RuleStat(rs.getInt(2), rs.getInt(3))); });
+            "SELECT s.rule_id, SUM(s.triggered_count) AS t_sum, SUM(s.discarded_count) AS d_sum " +
+            "FROM review_rule_stats s JOIN review_records r ON s.review_id = r.id " +
+            "WHERE r.space_id = ? GROUP BY s.rule_id ORDER BY s.rule_id ASC",
+            rs -> { totals.put(rs.getString(1), new FindingFilter.RuleStat(rs.getInt(2), rs.getInt(3))); },
+            spaceId);
         return Map.copyOf(totals);
     }
 
     public void pruneReviewsBefore(long cutoffEpochMs) {
         tx.executeWithoutResult(status -> {
             List<String> expired = jdbc.query(
-                "SELECT id FROM review_records WHERE started_at_ms < ?",
+                "SELECT id FROM review_records WHERE space_id = ? AND started_at_ms < ?",
                 (rs, i) -> rs.getString(1),
-                cutoffEpochMs);
+                spaceId, cutoffEpochMs);
             for (String id : expired) {
                 jdbc.update("DELETE FROM review_verifications WHERE review_id = ?", id);
                 jdbc.update("DELETE FROM review_rule_stats WHERE review_id = ?", id);
@@ -341,9 +385,9 @@ public class DatabaseStore {
 
     public Optional<Archive.Session> loadSession(Pull pull) {
         List<String> rows = jdbc.query(
-            "SELECT payload_json FROM pr_sessions WHERE session_key = ?",
+            "SELECT payload_json FROM pr_sessions WHERE space_id = ? AND session_key = ?",
             (rs, i) -> rs.getString(1),
-            sessionKey(pull));
+            spaceId, sessionKey(pull));
         return rows.isEmpty() ? Optional.empty() : Optional.of(readJson(rows.get(0), Archive.Session.class));
     }
 
@@ -354,91 +398,92 @@ public class DatabaseStore {
     }
 
     public boolean sessionExists(String key) {
-        List<Integer> rows = jdbc.query("SELECT 1 FROM pr_sessions WHERE session_key = ?", (rs, i) -> rs.getInt(1), key);
+        List<Integer> rows = jdbc.query("SELECT 1 FROM pr_sessions WHERE space_id = ? AND session_key = ?", (rs, i) -> rs.getInt(1), spaceId, key);
         return !rows.isEmpty();
     }
 
     public void upsertSessionRaw(String key, String platform, String gitlabOrigin, String repository, int prNumber, String json) {
         String safeKey = key.length() <= 255 ? key : "sha256:" + sha256Hex(key);
         tx.executeWithoutResult(status -> upsertRow(
-            () -> jdbc.update("UPDATE pr_sessions SET payload_json = ? WHERE session_key = ?", json, safeKey),
+            () -> jdbc.update("UPDATE pr_sessions SET payload_json = ? WHERE space_id = ? AND session_key = ?", json, spaceId, safeKey),
             () -> jdbc.update(
-                "INSERT INTO pr_sessions (session_key, platform, gitlab_origin, repository, pr_number, payload_json) VALUES (?,?,?,?,?,?)",
-                safeKey, platform, gitlabOrigin, repository, prNumber, json)));
+                "INSERT INTO pr_sessions (space_id, session_key, platform, gitlab_origin, repository, pr_number, payload_json) VALUES (?,?,?,?,?,?,?)",
+                spaceId, safeKey, platform, gitlabOrigin, repository, prNumber, json)));
     }
 
     public void deleteSession(Pull pull) {
-        jdbc.update("DELETE FROM pr_sessions WHERE session_key = ?", sessionKey(pull));
+        jdbc.update("DELETE FROM pr_sessions WHERE space_id = ? AND session_key = ?", spaceId, sessionKey(pull));
     }
 
     // ---- Rules ----
 
     public boolean hasAnyRules() {
-        List<Integer> rows = jdbc.query("SELECT 1 FROM review_rules LIMIT 1", (rs, i) -> rs.getInt(1));
+        List<Integer> rows = jdbc.query("SELECT 1 FROM review_rules WHERE space_id = ? LIMIT 1", (rs, i) -> rs.getInt(1), spaceId);
         return !rows.isEmpty();
     }
 
     public Optional<String> loadRule(String category, String key) {
         List<String> rows = jdbc.query(
-            "SELECT content FROM review_rules WHERE category = ? AND rule_key = ?",
+            "SELECT content FROM review_rules WHERE space_id = ? AND category = ? AND rule_key = ?",
             (rs, i) -> rs.getString(1),
-            category, key);
+            spaceId, category, key);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
     public Map<String, String> listRules(String category) {
         Map<String, String> map = new LinkedHashMap<>();
         jdbc.query(
-            "SELECT rule_key, content FROM review_rules WHERE category = ? ORDER BY rule_key ASC",
+            "SELECT rule_key, content FROM review_rules WHERE space_id = ? AND category = ? ORDER BY rule_key ASC",
             rs -> { map.put(rs.getString(1), rs.getString(2)); },
-            category);
+            spaceId, category);
         return map;
     }
 
     public void upsertRule(String category, String key, String content) {
         tx.executeWithoutResult(status -> upsertRow(
-            () -> jdbc.update("UPDATE review_rules SET content = ? WHERE category = ? AND rule_key = ?", content, category, key),
-            () -> jdbc.update("INSERT INTO review_rules (category, rule_key, content) VALUES (?,?,?)", category, key, content)));
+            () -> jdbc.update("UPDATE review_rules SET content = ? WHERE space_id = ? AND category = ? AND rule_key = ?", content, spaceId, category, key),
+            () -> jdbc.update("INSERT INTO review_rules (space_id, category, rule_key, content) VALUES (?,?,?,?)", spaceId, category, key, content)));
     }
 
     public boolean deleteRule(String category, String key) {
-        return jdbc.update("DELETE FROM review_rules WHERE category = ? AND rule_key = ?", category, key) > 0;
+        return jdbc.update("DELETE FROM review_rules WHERE space_id = ? AND category = ? AND rule_key = ?", spaceId, category, key) > 0;
     }
 
     // ---- Queue State ----
 
     public Optional<String> loadQueueState() {
-        List<String> rows = jdbc.query("SELECT payload_json FROM job_queue_state WHERE id = 1", (rs, i) -> rs.getString(1));
+        List<String> rows = jdbc.query("SELECT payload_json FROM job_queue_state WHERE id = ?", (rs, i) -> rs.getString(1), spaceId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
     public void saveQueueState(String json) {
         tx.executeWithoutResult(status -> upsertRow(
-            () -> jdbc.update("UPDATE job_queue_state SET payload_json = ? WHERE id = 1", json),
-            () -> jdbc.update("INSERT INTO job_queue_state (id, payload_json) VALUES (1, ?)", json)));
+            () -> jdbc.update("UPDATE job_queue_state SET payload_json = ? WHERE id = ?", json, spaceId),
+            () -> jdbc.update("INSERT INTO job_queue_state (id, payload_json) VALUES (?, ?)", spaceId, json)));
     }
 
     // ---- Notification Outbox ----
 
     public boolean outboxExists(String recordId) {
-        List<Integer> rows = jdbc.query("SELECT 1 FROM notification_outbox WHERE record_id = ?", (rs, i) -> rs.getInt(1), recordId);
+        List<Integer> rows = jdbc.query("SELECT 1 FROM notification_outbox WHERE record_id = ? AND space_id = ?", (rs, i) -> rs.getInt(1), recordId, spaceId);
         return !rows.isEmpty();
     }
 
     public void putOutbox(String recordId, String startedAt, String json) {
         tx.executeWithoutResult(status -> upsertRow(
-            () -> jdbc.update("UPDATE notification_outbox SET started_at = ?, payload_json = ? WHERE record_id = ?", startedAt, json, recordId),
-            () -> jdbc.update("INSERT INTO notification_outbox (record_id, started_at, payload_json) VALUES (?,?,?)", recordId, startedAt, json)));
+            () -> jdbc.update("UPDATE notification_outbox SET started_at = ?, payload_json = ? WHERE record_id = ? AND space_id = ?", startedAt, json, recordId, spaceId),
+            () -> jdbc.update("INSERT INTO notification_outbox (space_id, record_id, started_at, payload_json) VALUES (?,?,?,?)", spaceId, recordId, startedAt, json)));
     }
 
     public List<String> listOutboxOrdered() {
         return jdbc.query(
-            "SELECT payload_json FROM notification_outbox ORDER BY started_at ASC, record_id ASC",
-            (rs, i) -> rs.getString(1));
+            "SELECT payload_json FROM notification_outbox WHERE space_id = ? ORDER BY started_at ASC, record_id ASC",
+            (rs, i) -> rs.getString(1),
+            spaceId);
     }
 
     public void deleteOutbox(String recordId) {
-        jdbc.update("DELETE FROM notification_outbox WHERE record_id = ?", recordId);
+        jdbc.update("DELETE FROM notification_outbox WHERE record_id = ? AND space_id = ?", recordId, spaceId);
     }
 
     // ---- Agent State ----
@@ -448,8 +493,8 @@ public class DatabaseStore {
         String s = normalizeKey(session, 255);
         String k = normalizeKey(key, 128);
         tx.executeWithoutResult(status -> upsertRow(
-            () -> jdbc.update("UPDATE agent_states SET payload = ? WHERE user_id = ? AND session_id = ? AND state_key = ?", encryptedPayload, u, s, k),
-            () -> jdbc.update("INSERT INTO agent_states (user_id, session_id, state_key, payload) VALUES (?,?,?,?)", u, s, k, encryptedPayload)));
+            () -> jdbc.update("UPDATE agent_states SET payload = ? WHERE space_id = ? AND user_id = ? AND session_id = ? AND state_key = ?", encryptedPayload, spaceId, u, s, k),
+            () -> jdbc.update("INSERT INTO agent_states (space_id, user_id, session_id, state_key, payload) VALUES (?,?,?,?,?)", spaceId, u, s, k, encryptedPayload)));
     }
 
     public Optional<String> loadAgentState(String user, String session, String key) {
@@ -457,9 +502,9 @@ public class DatabaseStore {
         String s = normalizeKey(session, 255);
         String k = normalizeKey(key, 128);
         List<String> rows = jdbc.query(
-            "SELECT payload FROM agent_states WHERE user_id = ? AND session_id = ? AND state_key = ?",
+            "SELECT payload FROM agent_states WHERE space_id = ? AND user_id = ? AND session_id = ? AND state_key = ?",
             (rs, i) -> rs.getString(1),
-            u, s, k);
+            spaceId, u, s, k);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
@@ -467,31 +512,31 @@ public class DatabaseStore {
         String u = normalizeKey(user == null ? "anonymous" : user, 64);
         String s = normalizeKey(session, 255);
         List<Integer> rows = jdbc.query(
-            "SELECT 1 FROM agent_states WHERE user_id = ? AND session_id = ? LIMIT 1",
+            "SELECT 1 FROM agent_states WHERE space_id = ? AND user_id = ? AND session_id = ? LIMIT 1",
             (rs, i) -> rs.getInt(1),
-            u, s);
+            spaceId, u, s);
         return !rows.isEmpty();
     }
 
     public void deleteAgentSession(String user, String session) {
         String u = normalizeKey(user == null ? "anonymous" : user, 64);
         String s = normalizeKey(session, 255);
-        jdbc.update("DELETE FROM agent_states WHERE user_id = ? AND session_id = ?", u, s);
+        jdbc.update("DELETE FROM agent_states WHERE space_id = ? AND user_id = ? AND session_id = ?", spaceId, u, s);
     }
 
     public void deleteAgentState(String user, String session, String key) {
         String u = normalizeKey(user == null ? "anonymous" : user, 64);
         String s = normalizeKey(session, 255);
         String k = normalizeKey(key, 128);
-        jdbc.update("DELETE FROM agent_states WHERE user_id = ? AND session_id = ? AND state_key = ?", u, s, k);
+        jdbc.update("DELETE FROM agent_states WHERE space_id = ? AND user_id = ? AND session_id = ? AND state_key = ?", spaceId, u, s, k);
     }
 
     public Set<String> listAgentSessionIds(String user) {
         String u = normalizeKey(user == null ? "anonymous" : user, 64);
         List<String> rows = jdbc.query(
-            "SELECT DISTINCT session_id FROM agent_states WHERE user_id = ?",
+            "SELECT DISTINCT session_id FROM agent_states WHERE space_id = ? AND user_id = ?",
             (rs, i) -> rs.getString(1),
-            u);
+            spaceId, u);
         return new HashSet<>(rows);
     }
 
@@ -501,21 +546,39 @@ public class DatabaseStore {
         String safeKey = normalizeKey(prKey, 255);
         String state = "CLOSED".equals(prState) ? "CLOSED" : "OPEN";
         tx.executeWithoutResult(status -> upsertRow(
-            () -> jdbc.update("UPDATE pr_states SET pr_state = ? WHERE pr_key = ?", state, safeKey),
-            () -> jdbc.update("INSERT INTO pr_states (pr_key, pr_state) VALUES (?,?)", safeKey, state)));
+            () -> jdbc.update("UPDATE pr_states SET pr_state = ? WHERE space_id = ? AND pr_key = ?", state, spaceId, safeKey),
+            () -> jdbc.update("INSERT INTO pr_states (space_id, pr_key, pr_state) VALUES (?,?,?)", spaceId, safeKey, state)));
     }
 
     public Optional<String> loadPrState(String prKey) {
         String safeKey = normalizeKey(prKey, 255);
-        List<String> rows = jdbc.query("SELECT pr_state FROM pr_states WHERE pr_key = ?", (rs, i) -> rs.getString(1), safeKey);
+        List<String> rows = jdbc.query("SELECT pr_state FROM pr_states WHERE space_id = ? AND pr_key = ?", (rs, i) -> rs.getString(1), spaceId, safeKey);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
     public Map<String, String> loadPrStates() {
         Map<String, String> result = new LinkedHashMap<>();
-        jdbc.query("SELECT pr_key, pr_state FROM pr_states", rs -> {
+        jdbc.query("SELECT pr_key, pr_state FROM pr_states WHERE space_id = ?", rs -> {
             result.put(rs.getString(1), rs.getString(2));
-        });
+        }, spaceId);
+        return result;
+    }
+
+    // ---- Repository switch log ----
+
+    public record RepositoryChange(boolean enabled, String username, long changedAt) {}
+
+    public void logRepositoryChange(String repository, boolean enabled, String username) {
+        jdbc.update("INSERT INTO repository_changes (space_id, repository, enabled, username, changed_at_ms) VALUES (?,?,?,?,?)",
+            spaceId, normalizeKey(repository, 255), enabled ? 1 : 0, username, System.currentTimeMillis());
+    }
+
+    /** 每个仓库最近一次开关。 */
+    public Map<String, RepositoryChange> latestRepositoryChanges() {
+        Map<String, RepositoryChange> result = new LinkedHashMap<>();
+        jdbc.query("SELECT c.repository, c.enabled, c.username, c.changed_at_ms FROM repository_changes c JOIN " +
+            "(SELECT MAX(id) AS id FROM repository_changes WHERE space_id = ? GROUP BY repository) latest ON latest.id = c.id",
+            rs -> { result.put(rs.getString(1), new RepositoryChange(rs.getInt(2) != 0, rs.getString(3), rs.getLong(4))); }, spaceId);
         return result;
     }
 
@@ -523,7 +586,7 @@ public class DatabaseStore {
 
     public Map<String, Integer> tableCounts() {
         Map<String, Integer> result = new LinkedHashMap<>();
-        for (String table : List.of("app_settings", "review_records", "review_verifications", "review_rule_stats",
+        for (String table : List.of("spaces", "accounts", "team_invites", "repository_changes", "app_settings", "review_records", "review_verifications", "review_rule_stats",
                 "pr_sessions", "pr_states", "review_rules", "job_queue_state", "notification_outbox", "agent_states")) {
             Integer c = jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
             result.put(table, c == null ? 0 : c);
@@ -612,8 +675,9 @@ public class DatabaseStore {
         catch (Exception e) { return Instant.now().toEpochMilli(); }
     }
 
-    private static String escapeLike(String value) {
-        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    static String escapeLike(String value) {
+        // 不用反斜杠：MySQL 会把字符串里的 '\\' 当成转义，整条 SQL 语法错误
+        return value.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
     private static String normalizeKey(String raw, int maxLen) {

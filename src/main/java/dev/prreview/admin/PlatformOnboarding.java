@@ -27,7 +27,8 @@ public class PlatformOnboarding {
     private final ObjectMapper mapper;
     private final URI githubApiRoot;
     private final URI gitlabApiOverride;
-    private final HttpClient client;
+    private static final HttpClient SHARED_CLIENT = defaultClient();
+    private final HttpSender client;
 
     private final EnumMap<Platform, String> connectionIds = new EnumMap<>(Platform.class);
 
@@ -37,14 +38,14 @@ public class PlatformOnboarding {
 
     @Autowired
     public PlatformOnboarding(SettingsService settings, ObjectMapper mapper) {
-        this(settings, mapper, DEFAULT_GITHUB_API, null, defaultClient());
+        this(settings, mapper, DEFAULT_GITHUB_API, null, HttpSender.of(settings.outbound(), SHARED_CLIENT));
     }
 
     PlatformOnboarding(SettingsService settings, ObjectMapper mapper, URI githubApiRoot, URI gitlabApiOverride) {
-        this(settings, mapper, githubApiRoot, gitlabApiOverride, defaultClient());
+        this(settings, mapper, githubApiRoot, gitlabApiOverride, HttpSender.of(SHARED_CLIENT));
     }
 
-    PlatformOnboarding(SettingsService settings, ObjectMapper mapper, URI githubApiRoot, URI gitlabApiOverride, HttpClient client) {
+    PlatformOnboarding(SettingsService settings, ObjectMapper mapper, URI githubApiRoot, URI gitlabApiOverride, HttpSender client) {
         this.settings = settings;
         this.mapper = mapper;
         this.githubApiRoot = githubApiRoot;
@@ -60,6 +61,10 @@ public class PlatformOnboarding {
     }
 
     public static String publicWebhookUrl(String scheme, String host, int port, String contextPath, Platform platform) {
+        return publicWebhookUrl(scheme, host, port, contextPath, platform, null);
+    }
+
+    public static String publicWebhookUrl(String scheme, String host, int port, String contextPath, Platform platform, String spaceKey) {
         if (!"https".equalsIgnoreCase(scheme) || host == null || host.isBlank()) return null;
         String lower = host.trim().toLowerCase(Locale.ROOT);
         if (lower.equals("localhost") || lower.equals("127.0.0.1") || lower.equals("::1")
@@ -69,7 +74,7 @@ public class PlatformOnboarding {
         String prefix = contextPath == null ? "" : contextPath.replaceAll("/+$", "");
         String portPart = port <= 0 || port == 443 ? "" : ":" + port;
         String suffix = platform == Platform.GITLAB ? "/webhook/gitlab" : "/webhook/github";
-        return "https://" + lower + portPart + prefix + suffix;
+        return "https://" + lower + portPart + prefix + suffix + (spaceKey == null ? "" : "/" + spaceKey);
     }
 
     public record ConnectionView<T>(String message, T config, RepositoryListView repositories) {}
@@ -281,34 +286,48 @@ public class PlatformOnboarding {
     }
 
     public synchronized ConnectResult toggleRepository(Platform platform, RepoToggleInput input, String webhookUrl) {
+        return toggleRepository(platform, input, webhookUrl, false);
+    }
+
+    /** @param member 员工看不到 Webhook 密钥，自动配置失败时提示联系管理员 */
+    public synchronized ConnectResult toggleRepository(Platform platform, RepoToggleInput input, String webhookUrl, boolean member) {
         checkConnection(platform, input.connectionId());
+        boolean manageWebhook = member || input.autoManageWebhook();
         return input.enabled()
-            ? enableRepository(platform, input.repository(), webhookUrl, input.autoManageWebhook())
-            : disableRepository(platform, input.repository(), webhookUrl, input.autoManageWebhook());
+            ? enableRepository(platform, input.repository(), webhookUrl, manageWebhook, member)
+            : disableRepository(platform, input.repository(), webhookUrl, manageWebhook, member);
     }
 
     public synchronized ConnectResult enableRepository(Platform platform, String repository, String webhookUrl, boolean manageWebhook) {
+        return enableRepository(platform, repository, webhookUrl, manageWebhook, false);
+    }
+
+    private ConnectResult enableRepository(Platform platform, String repository, String webhookUrl, boolean manageWebhook, boolean member) {
         String canonical = settings.normalizeRepository(platform, repository);
         String secret = platform == Platform.GITLAB ? settings.ensureGitlabWebhookSecret() : settings.ensureGithubWebhookSecret();
         var updated = settings.addRepository(platform, canonical);
         if (!manageWebhook) return new ConnectResult(true, canonical, "SKIPPED", "已加入评审白名单", updated.repositories());
-        return syncWebhook(platform, canonical, webhookUrl, secret, true, updated.repositories());
+        return syncWebhook(platform, canonical, webhookUrl, secret, true, updated.repositories(), member);
     }
 
     public synchronized ConnectResult disableRepository(Platform platform, String repository, String webhookUrl, boolean manageWebhook) {
+        return disableRepository(platform, repository, webhookUrl, manageWebhook, false);
+    }
+
+    private ConnectResult disableRepository(Platform platform, String repository, String webhookUrl, boolean manageWebhook, boolean member) {
         String canonical = settings.normalizeRepository(platform, repository);
         boolean enabled = settings.repositories().contains(canonical);
         var updated = settings.removeRepository(platform, canonical);
         if (!enabled || !manageWebhook) {
             return new ConnectResult(false, canonical, "SKIPPED", "已移出评审白名单", updated.repositories());
         }
-        return syncWebhook(platform, canonical, webhookUrl, null, false, updated.repositories());
+        return syncWebhook(platform, canonical, webhookUrl, null, false, updated.repositories(), member);
     }
 
     private ConnectResult syncWebhook(Platform platform, String canonical, String url, String secret, boolean enable,
-                                      List<String> repositories) {
+                                      List<String> repositories, boolean member) {
         String action = enable ? "已加入评审白名单" : "已移出评审白名单";
-        String manual = enable ? "请手动配置 Webhook。" : "请到仓库检查并移除 Webhook。";
+        String manual = (member ? "请联系管理员" : "请") + (enable ? "手动配置 Webhook。" : "到仓库检查并移除 Webhook。");
         if (url == null || url.isBlank()) {
             return new ConnectResult(enable, canonical, "MANUAL_REQUIRED",
                 action + "。请使用公网 HTTPS 地址访问管理台。" + manual, repositories);
@@ -431,7 +450,7 @@ public class PlatformOnboarding {
         b.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
             : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
         if (body != null) b.header("Content-Type", "application/json");
-        return BoundedHttp.send(client, b.build(), maxBytes);
+        return client.send(b.build(), maxBytes);
     }
 
     private HttpResponse<byte[]> sendGitlab(URI root, String token, String method, String path, Object body, int maxBytes) throws IOException, InterruptedException {
@@ -442,7 +461,7 @@ public class PlatformOnboarding {
         b.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
             : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
         if (body != null) b.header("Content-Type", "application/json");
-        return BoundedHttp.send(client, b.build(), maxBytes);
+        return client.send(b.build(), maxBytes);
     }
 
     private static void checkStatus(String platform, int status) {

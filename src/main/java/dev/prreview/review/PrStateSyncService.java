@@ -37,15 +37,24 @@ public class PrStateSyncService {
     }
 
     PrStateSyncService(Archive archive, PlatformClient platform, Clock clock, Duration cooldown) {
+        this(archive, platform, clock, cooldown, Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "pr-state-sync");
+            t.setDaemon(true);
+            return t;
+        }));
+    }
+
+    private PrStateSyncService(Archive archive, PlatformClient platform, Clock clock, Duration cooldown, ExecutorService executor) {
         this.archive = archive;
         this.platform = platform;
         this.clock = clock;
         this.cooldown = cooldown;
-        this.executor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "pr-state-sync");
-            t.setDaemon(true);
-            return t;
-        });
+        this.executor = executor;
+    }
+
+    /** 其他空间的同步服务：数据和平台连接各用各的，只共用后台线程。 */
+    public PrStateSyncService forSpace(Archive archive, PlatformClient platform) {
+        return new PrStateSyncService(archive, platform, clock, cooldown, executor);
     }
 
     @EventListener(ApplicationReadyEvent.class)

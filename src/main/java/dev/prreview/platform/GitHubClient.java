@@ -15,8 +15,9 @@ import java.util.regex.*;
 public class GitHubClient implements PlatformClient {
     private static final int PAGE_SIZE=100;
     static final int MAX_REVIEW_COMMENTS=50;
-    private static final Pattern SUMMARY=Pattern.compile("^<!-- pr-review-agent:(summary) -->");
-    private static final Pattern INLINE=Pattern.compile("^<!-- pr-review-agent:([a-f0-9]{64}) -->");
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NEVER).build();
+    private final String tag;
+    private final Pattern summaryMarker,inlineMarker;
     private final ObjectMapper mapper;
     private final java.util.function.Supplier<String> tokens;
     private final URI apiRoot;
@@ -24,11 +25,17 @@ public class GitHubClient implements PlatformClient {
     private record Identity(String token,String login) {
         @Override public String toString(){return "Identity[redacted]";}
     }
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NEVER).build();
     @org.springframework.beans.factory.annotation.Autowired
     public GitHubClient(ObjectMapper mapper,dev.prreview.admin.SettingsService settings){this(mapper,(java.util.function.Supplier<String>)settings::githubToken,URI.create("https://api.github.com/"));}
     GitHubClient(ObjectMapper mapper,String token,URI apiRoot){this(mapper,(java.util.function.Supplier<String>)()->token,apiRoot);}
-    GitHubClient(ObjectMapper mapper,java.util.function.Supplier<String> tokens,URI apiRoot){this.mapper=mapper;this.tokens=tokens;this.apiRoot=apiRoot;}
+    GitHubClient(ObjectMapper mapper,java.util.function.Supplier<String> tokens,URI apiRoot){this(mapper,tokens,apiRoot,1);}
+    GitHubClient(ObjectMapper mapper,java.util.function.Supplier<String> tokens,URI apiRoot,int spaceId){
+        this.mapper=mapper;this.tokens=tokens;this.apiRoot=apiRoot;
+        tag=PlatformClient.spaceTag(spaceId);summaryMarker=PlatformClient.summaryMarker(tag);inlineMarker=PlatformClient.inlineMarker(tag);
+    }
+    public static GitHubClient forSpace(ObjectMapper mapper,dev.prreview.admin.SettingsService settings,int spaceId) {
+        return new GitHubClient(mapper,settings::githubToken,URI.create("https://api.github.com/"),spaceId);
+    }
     private String token() {
         String token=tokens.get();
         if(token==null||token.isBlank())throw new PlatformException("尚未配置 GitHub 令牌，请在管理页填写");
@@ -40,7 +47,7 @@ public class GitHubClient implements PlatformClient {
             .header("Accept","application/vnd.github+json").header("X-GitHub-Api-Version","2022-11-28");
         b.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
         if(body!=null)b.header("Content-Type","application/json");
-        return BoundedHttp.send(http,b.build(),4*1024*1024);
+        return BoundedHttp.send(HTTP,b.build(),4*1024*1024);
     }
     private JsonNode request(String token,String method,String path,Object body) throws Exception {return call(token,method,"repos/"+path,body);}
     private JsonNode call(String token,String method,String path,Object body) throws Exception {
@@ -71,8 +78,8 @@ public class GitHubClient implements PlatformClient {
     }
     public Map<String,Long> comments(Pull p)throws Exception {
         String token=token();
-        Map<String,Long> found=scan(token,p.repository()+"/pulls/"+p.number()+"/comments",INLINE);
-        found.putAll(scan(token,p.repository()+"/issues/"+p.number()+"/comments",SUMMARY));
+        Map<String,Long> found=scan(token,p.repository()+"/pulls/"+p.number()+"/comments",inlineMarker);
+        found.putAll(scan(token,p.repository()+"/issues/"+p.number()+"/comments",summaryMarker));
         return found;
     }
     private static long positiveId(JsonNode response) {
@@ -109,11 +116,11 @@ public class GitHubClient implements PlatformClient {
             List<LineComment> batch=comments.subList(offset,Math.min(comments.size(),offset+MAX_REVIEW_COMMENTS));
             List<Map<String,Object>> payloadComments=batch.stream()
                 .map(c->Map.<String,Object>of("path",c.finding().path(),"line",c.finding().line(),"side","RIGHT",
-                    "body",PlatformClient.inlineComment(c.finding(),c.marker())))
+                    "body",PlatformClient.inlineComment(c.finding(),tag+c.marker())))
                 .toList();
             JsonNode result=request(token,"POST",endpoint,
                 Map.of("commit_id",p.head(),"event","COMMENT","body","自动评审","comments",payloadComments));
-            Map<String,Long> created=scan(token,endpoint+"/"+positiveId(result)+"/comments",INLINE);
+            Map<String,Long> created=scan(token,endpoint+"/"+positiveId(result)+"/comments",inlineMarker);
             for(LineComment c:batch) {
                 Long id=created.get(c.marker());
                 if(id==null)throw new PlatformException(502);
@@ -123,13 +130,13 @@ public class GitHubClient implements PlatformClient {
     }
     public long summary(Pull p,Long id,String text)throws Exception {
         String token=token();
-        String body="<!-- pr-review-agent:summary -->\n"+text;
+        String body="<!-- pr-review-agent:"+tag+"summary -->\n"+text;
         var payload=Map.of("body",body);
         String endpoint=p.repository()+"/issues/"+p.number()+"/comments";
         if(id!=null) {
             try {return positiveId(request(token,"PATCH",p.repository()+"/issues/comments/"+id,payload));}
             catch(PlatformException e) {if(e.status!=404)throw e;}
-            Long replacement=scan(token,endpoint,SUMMARY).get("summary");
+            Long replacement=scan(token,endpoint,summaryMarker).get("summary");
             if(replacement!=null)return positiveId(request(token,"PATCH",p.repository()+"/issues/comments/"+replacement,payload));
         }
         return positiveId(request(token,"POST",endpoint,payload));

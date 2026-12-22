@@ -56,18 +56,21 @@ public class ReviewService {
     @Autowired
     public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
                          Archive archive,ObjectMapper mapper,Environment env,RuleWorkspace rules,ObjectProvider<DatabaseStore> dbProvider)throws Exception {
+        this(policy,platform,settings,notifications,archive,mapper,new SecretCipher(env.getProperty("APP_MASTER_KEY")),rules,dbProvider.getIfAvailable());
+    }
+    /** policy.data 为该空间自己的目录，db 已限定到该空间；模型并发闸门随实例创建，因此按空间计数。 */
+    public ReviewService(Policy policy,PlatformClient platform,SettingsService settings,NotificationService notifications,
+                         Archive archive,ObjectMapper mapper,SecretCipher cipher,RuleWorkspace rules,DatabaseStore db)throws Exception {
         this.policy=policy;this.platform=platform;this.settings=settings;this.notifications=notifications;this.archive=archive;
         sources=(pull,base,targetBranch)->{
             if(pull.platform()==Platform.GITLAB) {
                 var connection=settings.gitlabConnection();
                 connection.requireOrigin(pull);
-                return new RepoCheckout(policy,pull,base,targetBranch,connection.token(),connection.origin());
+                return new RepoCheckout(policy,pull,base,targetBranch,connection.token(),connection.origin(),settings.outbound());
             }
-            return new RepoCheckout(policy,pull,base,targetBranch,settings.githubToken(),null);
+            return new RepoCheckout(policy,pull,base,targetBranch,settings.githubToken(),null,settings.outbound());
         };
         this.rules=rules;
-        var db=dbProvider.getIfAvailable();
-        var cipher=new SecretCipher(env.getProperty("APP_MASTER_KEY"));
         agentState=new EncryptedAgentStateStore(policy.data.resolve("agent-state"),cipher,new JsonStore(mapper),db);
         ledger=new OutcomeLedger(policy.data,cipher,new JsonStore(mapper),archive,notifications,mapper,db);
         var gate=new ModelGate(policy.modelConcurrency);
@@ -96,7 +99,7 @@ public class ReviewService {
         verifier=new VerifierAgent(mapper,new ModelGate(policy.modelConcurrency));
         ledger=new OutcomeLedger(policy.data,new SecretCipher(Base64.getEncoder().encodeToString(key)),new JsonStore(mapper),archive,notifications,mapper);
     }
-    protected Model createModel(ModelSettings settings) { return ModelReview.model(settings); }
+    protected Model createModel(ModelSettings model) { return ModelReview.model(model,settings.outbound()); }
     protected String baseCommit(PlatformClient.Info info) throws Exception { return platform.targetCommit(info); }
     private boolean eligible(PlatformClient.Info info) {
         return info.open()&&!info.draft()&&(!info.fork()||policy.forks)&&SettingsService.allows(settings.repositories(),info.pull());

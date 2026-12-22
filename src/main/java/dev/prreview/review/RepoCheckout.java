@@ -1,6 +1,7 @@
 package dev.prreview.review;
 
 import dev.prreview.finding.ChangedFile;
+import dev.prreview.outbound.OutboundGuard;
 import dev.prreview.platform.Platform;
 import dev.prreview.workspace.SafeFiles;
 import org.eclipse.jgit.api.Git;
@@ -29,12 +30,15 @@ public final class RepoCheckout implements ReviewSource {
         this(policy,pull,base,null,token,"https://gitlab.com");
     }
     public RepoCheckout(Policy policy,Pull pull,String base,String targetBranch,String token,String gitlabUrl)throws Exception {
-        this(policy,pull,base,targetBranch,token,remoteUrl(pull,gitlabUrl),true);
+        this(policy,pull,base,targetBranch,token,gitlabUrl,OutboundGuard.UNRESTRICTED);
+    }
+    public RepoCheckout(Policy policy,Pull pull,String base,String targetBranch,String token,String gitlabUrl,OutboundGuard outbound)throws Exception {
+        this(policy,pull,base,targetBranch,token,remoteUrl(pull,gitlabUrl),true,outbound);
     }
     static RepoCheckout openRemote(Policy policy,Pull pull,String base,String targetBranch,String token,String remoteUrl)throws Exception {
-        return new RepoCheckout(policy,pull,base,targetBranch,token,remoteUrl,false);
+        return new RepoCheckout(policy,pull,base,targetBranch,token,remoteUrl,false,OutboundGuard.UNRESTRICTED);
     }
-    private RepoCheckout(Policy policy,Pull pull,String base,String targetBranch,String token,String remote,boolean requireHttps)throws Exception {
+    private RepoCheckout(Policy policy,Pull pull,String base,String targetBranch,String token,String remote,boolean requireHttps,OutboundGuard outbound)throws Exception {
         Files.createDirectories(policy.data.resolve("checkouts"));
         directory=Files.createTempDirectory(policy.data.resolve("checkouts"),"review-");
         code=Files.createDirectory(directory.resolve("code"));
@@ -70,7 +74,7 @@ public final class RepoCheckout implements ReviewSource {
                         HttpConnectionFactory baseFactory=http.getHttpConnectionFactory();
                         http.setHttpConnectionFactory(pinnedHttpFactory(
                             baseFactory==null?new JDKHttpConnectionFactory():baseFactory,
-                            remoteUri,requireHttps));
+                            remoteUri,requireHttps,outbound));
                     }
                 });
             }
@@ -110,7 +114,7 @@ public final class RepoCheckout implements ReviewSource {
             }
         };
     }
-    private static HttpConnectionFactory pinnedHttpFactory(HttpConnectionFactory delegate,URI expected,boolean requireHttps) {
+    private static HttpConnectionFactory pinnedHttpFactory(HttpConnectionFactory delegate,URI expected,boolean requireHttps,OutboundGuard outbound) {
         return new HttpConnectionFactory() {
             private void verify(URL url) throws IOException {
                 if(url==null || !matchesOrigin(expected,url.getProtocol(),url.getHost(),url.getPort(),requireHttps))
@@ -118,11 +122,11 @@ public final class RepoCheckout implements ReviewSource {
             }
             @Override public HttpConnection create(URL url) throws IOException {
                 verify(url);
-                return delegate.create(url);
+                return delegate.create(outbound.guarded(url));
             }
             @Override public HttpConnection create(URL url,Proxy proxy) throws IOException {
                 verify(url);
-                return delegate.create(url,proxy);
+                return delegate.create(outbound.guarded(url),proxy);
             }
         };
     }

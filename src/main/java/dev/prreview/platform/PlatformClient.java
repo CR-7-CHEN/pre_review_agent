@@ -27,6 +27,15 @@ public interface PlatformClient {
     }
     long summary(Pull pull,Long id,String text) throws Exception;
 
+    /** 首个空间沿用不带前缀的旧标记，已有 PR 上的评论仍能认出来。 */
+    static String spaceTag(int spaceId) { return spaceId==1?"":"s"+spaceId+":"; }
+    static java.util.regex.Pattern summaryMarker(String tag) {
+        return java.util.regex.Pattern.compile("^<!-- pr-review-agent:"+tag+"(summary) -->");
+    }
+    static java.util.regex.Pattern inlineMarker(String tag) {
+        return java.util.regex.Pattern.compile("^<!-- pr-review-agent:"+tag+"([a-f0-9]{64}) -->");
+    }
+
     static String inlineComment(LineFinding finding,String key) {
         return "<!-- pr-review-agent:"+key+" -->\n**["+finding.severity()+"]["+finding.rule()+"]** "
             +finding.suggestion()+"\n\n证据：\n\n"+fencedBlock(finding.evidence());

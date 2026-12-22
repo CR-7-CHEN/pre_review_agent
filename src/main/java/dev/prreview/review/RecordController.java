@@ -1,7 +1,7 @@
 package dev.prreview.review;
 
 import dev.prreview.agent.Verification;
-import org.springframework.beans.factory.ObjectProvider;
+import dev.prreview.space.SpaceRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.http.HttpStatus;
@@ -9,19 +9,20 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
 import java.io.*;
 import java.util.*;
+import java.util.function.Supplier;
 
 @RestController
 public class RecordController {
-    private final Archive archive;
+    private final Supplier<Archive> archive;
     private final JobQueue queue;
-    private final PrStateSyncService prStateSync;
+    private final Supplier<PrStateSyncService> prStateSync;
     @Autowired
-    public RecordController(Archive archive,JobQueue queue,ObjectProvider<PrStateSyncService> prStateSyncProvider){
-        this(archive,queue,prStateSyncProvider==null?null:prStateSyncProvider.getIfAvailable());
+    public RecordController(SpaceRegistry spaces,JobQueue queue){
+        this.queue=queue;archive=()->spaces.current().archive();prStateSync=()->spaces.current().prStates();
     }
-    public RecordController(Archive archive,JobQueue queue){this(archive,queue,(PrStateSyncService)null);}
+    public RecordController(Archive archive,JobQueue queue){this(archive,queue,null);}
     public RecordController(Archive archive,JobQueue queue,PrStateSyncService prStateSync){
-        this.archive=archive;this.queue=queue;this.prStateSync=prStateSync;
+        this.archive=()->archive;this.queue=queue;this.prStateSync=()->prStateSync;
     }
     @GetMapping("/health") public ResponseEntity<Map<String,String>> health(){
         return queue.healthy()?ResponseEntity.ok(Map.of("status","ok")):ResponseEntity.status(503).body(Map.of("status","unavailable"));
@@ -47,9 +48,10 @@ public class RecordController {
                                    @RequestParam(defaultValue="") String keyword,
                                    @RequestParam(defaultValue="false") boolean sync) throws IOException {
         validatePage(page, size);
-        Map<String,Object> result = archive.page(page, size, status, keyword, false, null);
-        if (sync && prStateSync != null) {
-            prStateSync.syncPageItems((List<Map<String,Object>>) result.get("items"));
+        Map<String,Object> result = archive.get().page(page, size, status, keyword, false, null);
+        PrStateSyncService syncer = sync ? prStateSync.get() : null;
+        if (syncer != null) {
+            syncer.syncPageItems((List<Map<String,Object>>) result.get("items"));
         }
         return result;
     }
@@ -61,11 +63,12 @@ public class RecordController {
                                             @RequestParam(defaultValue="") String keyword,
                                             @RequestParam(required=false) String reviewId) throws IOException {
         validatePage(page, size);
-        return archive.page(page, size, status, keyword, true, reviewId);
+        return archive.get().page(page, size, status, keyword, true, reviewId);
     }
 
     @GetMapping("/api/admin/reviews/{id}")
     public ResponseEntity<Archive.Record> detail(@PathVariable String id) throws IOException {
+        Archive archive = this.archive.get();
         var found = archive.record(id);
         if (found.isEmpty()) return ResponseEntity.notFound().build();
         var r = found.get();
@@ -78,6 +81,6 @@ public class RecordController {
 
     @GetMapping("/api/admin/reviews/{id}/verifications/{index}")
     public ResponseEntity<Verification> verification(@PathVariable String id, @PathVariable int index) throws IOException {
-        return ResponseEntity.of(archive.verification(id, index));
+        return ResponseEntity.of(archive.get().verification(id, index));
     }
 }

@@ -17,6 +17,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 @SpringBootTest
 @AutoConfigureMockMvc
 class ApplicationTest {
+    private static final dev.prreview.space.SpacePrincipal ADMIN=new dev.prreview.space.SpacePrincipal("fixture-admin","",java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_ADMIN")),1);
     static Path data;
     @DynamicPropertySource static void properties(DynamicPropertyRegistry props)throws Exception {
         data=Files.createTempDirectory("review-app-test-");
@@ -34,11 +35,15 @@ class ApplicationTest {
     @Test void fullApplicationStartsAndServesProtectedApiAndBundledUi()throws Exception {
         mvc.perform(get("/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ok"));
         mvc.perform(get("/api/admin/model").secure(true)).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/admin/reviews").secure(true).with(user("fixture-admin").roles("ADMIN")))
+        mvc.perform(get("/api/admin/reviews").secure(true).with(user(ADMIN)))
             .andExpect(status().isOk()).andExpect(content().json("{\"items\":[],\"total\":0,\"page\":1,\"size\":10}"));
-        mvc.perform(get("/api/admin/reviews").param("size","51").secure(true).with(user("fixture-admin").roles("ADMIN")))
+        mvc.perform(get("/api/admin/reviews").param("size","51").secure(true).with(user(ADMIN)))
             .andExpect(status().isBadRequest());
         mvc.perform(get("/index.html").secure(true)).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("root")));
         mvc.perform(get("/assets/missing.js").secure(true)).andExpect(status().isNotFound());
+        mvc.perform(get("/api/auth/options").secure(true)).andExpect(jsonPath("$.registration").value(false));
+        mvc.perform(post("/api/auth/register").secure(true).with(csrf()).contentType("application/json")
+            .content("{\"phone\":\"13812345678\",\"username\":\"someone\",\"password\":\"password-1\"}")).andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/operator/accounts").secure(true).with(user(ADMIN))).andExpect(status().isNotFound());
     }
 }
