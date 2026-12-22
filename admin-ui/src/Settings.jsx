@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, Input, Modal, Radio, Switch } from 'antd';
 import { Field, Note } from './common.jsx';
 import {
@@ -9,6 +9,7 @@ import {
   mergeRepos,
   validateConnectInput,
 } from './github.js';
+import { repositoryChangeText } from './account.js';
 
 const CONNECT_TIMEOUT_MS = 35000;
 
@@ -119,7 +120,7 @@ function ManualWebhook({ api, platform, item, connectionId, url, disabled }) {
   );
 }
 
-export function PlatformForm({ api, platform, initial, onConfigChange, onRepositoriesChange }) {
+export function PlatformForm({ api, platform, initial, readOnly = false, team = false, onConfigChange, onRepositoriesChange }) {
   const gitlab = platform === 'gitlab';
   const label = gitlab ? 'GitLab' : 'GitHub';
   const path = '/api/admin/' + platform;
@@ -132,6 +133,7 @@ export function PlatformForm({ api, platform, initial, onConfigChange, onReposit
   const [connection, setConnection] = useState('');
   const [note, setNote] = useState(null);
   const [expanded, setExpanded] = useState('');
+  const [changes, setChanges] = useState({});
   const [modal, modalContext] = Modal.useModal();
   const tokenInputRef = useRef(null);
   const urlInputRef = useRef(null);
@@ -163,6 +165,15 @@ export function PlatformForm({ api, platform, initial, onConfigChange, onReposit
     void load();
     return () => { current = false; };
   }, [api, initial.tokenConfigured, path]);
+
+  const reloadChanges = useCallback(
+    // 只是旁注，读不到时不影响开关仓库
+    () => api.get('/api/admin/repositories/changes').then(setChanges).catch(() => {}),
+    [api],
+  );
+  useEffect(() => {
+    void reloadChanges();
+  }, [reloadChanges]);
 
   async function connect(event) {
     event.preventDefault();
@@ -207,6 +218,7 @@ export function PlatformForm({ api, platform, initial, onConfigChange, onReposit
       setUrl('');
       onConfigChange?.(result.config);
       onRepositoriesChange?.();
+      void reloadChanges();
       modal.success({
         title: '连接成功',
         content: result.message || `已成功连接 ${label}。`,
@@ -261,9 +273,10 @@ export function PlatformForm({ api, platform, initial, onConfigChange, onReposit
         })),
       });
       const kind = connectNoticeKind(result.webhookStatus);
-      setExpanded(result.enabled && kind !== 'success' ? item.canonical : '');
+      setExpanded(!readOnly && result.enabled && kind !== 'success' ? item.canonical : '');
       setNote({ kind, text: item.fullName + '：' + result.message });
       onRepositoriesChange?.(result.repositories);
+      void reloadChanges();
     } catch (error) {
       setNote({ kind: 'error', text: item.fullName + '：' + error.message });
     } finally {
@@ -275,58 +288,71 @@ export function PlatformForm({ api, platform, initial, onConfigChange, onReposit
   return (
     <>
       {modalContext}
-      <form onSubmit={connect} onChange={() => setNote(null)} noValidate>
-        {gitlab && (
+      {readOnly ? (
+        !config.tokenConfigured && <p className="sub">尚未连接 {label}，请联系团队管理员配置。</p>
+      ) : (
+        <form onSubmit={connect} onChange={() => setNote(null)} noValidate>
+          {gitlab && (
+            <Field
+              id="gitlab-url"
+              label="GitLab 地址"
+              hint={`当前实例为 ${config.url}。切换实例需用新令牌，并重新勾选 GitLab 项目。`}
+            >
+              <Input
+                ref={urlInputRef}
+                id="gitlab-url"
+                aria-describedby="gitlab-url-hint"
+                type="url"
+                value={url}
+                disabled={isBusy}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder="https://gitlab.com"
+              />
+            </Field>
+          )}
           <Field
-            id="gitlab-url"
-            label="GitLab 地址"
-            hint={`当前实例为 ${config.url}。切换实例需用新令牌，并重新勾选 GitLab 项目。`}
+            id={platform + '-token'}
+            label={label + ' 令牌'}
+            hint={gitlab
+              ? '需要 api 和 read_repository 权限。自动配置 Webhook 需要项目管理权限。'
+              : '需要 Contents 只读和 Pull requests 读写权限。可选 Webhooks 读写权限用于自动配置。'}
           >
             <Input
-              ref={urlInputRef}
-              id="gitlab-url"
-              aria-describedby="gitlab-url-hint"
-              type="url"
-              value={url}
+              ref={tokenInputRef}
+              id={platform + '-token'}
+              aria-describedby={platform + '-token-hint'}
+              type="password"
+              autoComplete="new-password"
               disabled={isBusy}
-              onChange={(event) => setUrl(event.target.value)}
-              placeholder="https://gitlab.com"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              placeholder={config.tokenConfigured ? '留空使用已保存的令牌' : '输入 ' + label + ' 令牌'}
             />
           </Field>
-        )}
-        <Field
-          id={platform + '-token'}
-          label={label + ' 令牌'}
-          hint={gitlab
-            ? '需要 api 和 read_repository 权限。自动配置 Webhook 需要项目管理权限。'
-            : '需要 Contents 只读和 Pull requests 读写权限。可选 Webhooks 读写权限用于自动配置。'}
-        >
-          <Input
-            ref={tokenInputRef}
-            id={platform + '-token'}
-            aria-describedby={platform + '-token-hint'}
-            type="password"
-            autoComplete="new-password"
-            disabled={isBusy}
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            placeholder={config.tokenConfigured ? '留空使用已保存的令牌' : '输入 ' + label + ' 令牌'}
-          />
-        </Field>
-        <div className="actions">
-          <Button type="primary" htmlType="submit" disabled={isBusy} loading={busy === 'connect'}>
-            连接
-          </Button>
-          {!editing && connection && <span role="status">{connection}</span>}
-        </div>
-      </form>
+          <div className="actions">
+            <Button type="primary" htmlType="submit" disabled={isBusy} loading={busy === 'connect'}>
+              连接
+            </Button>
+            {!editing && connection && <span role="status">{connection}</span>}
+          </div>
+          {team && (
+            <p className="sub platform-tip">团队成员能看到该令牌可以访问的全部仓库名，建议使用只包含团队仓库的令牌。</p>
+          )}
+        </form>
+      )}
       <Note value={note} />
       {busy === 'load' && <p className="sub">正在读取仓库…</p>}
       {repos && (config.tokenConfigured || repos.items.length > 0) && (
         <div className="repo-picker">
           <div className="repo-picker-head">
             <b>评审仓库</b>
-            <small>{editing ? '请先连接新令牌或清空输入。' : '最多启用 100 个仓库，权限不足时可手动配置 Webhook。'}</small>
+            <small>
+              {editing
+                ? '请先连接新令牌或清空输入。'
+                : readOnly
+                  ? '打开后自动评审新的 PR / MR。最多启用 100 个仓库。'
+                  : '最多启用 100 个仓库，权限不足时可手动配置 Webhook。'}
+            </small>
           </div>
           <Input
             allowClear
@@ -345,9 +371,12 @@ export function PlatformForm({ api, platform, initial, onConfigChange, onReposit
                     {item.privateRepo != null && (
                       <span className="repo-badge">{item.privateRepo ? '私有' : '公开'}</span>
                     )}
+                    {changes[item.canonical] && (
+                      <small className="repo-change">{repositoryChangeText(changes[item.canonical])}</small>
+                    )}
                   </div>
                   <div className="webhook-actions">
-                    {item.enabled && (
+                    {item.enabled && !readOnly && (
                       <Button
                         type="link"
                         size="small"

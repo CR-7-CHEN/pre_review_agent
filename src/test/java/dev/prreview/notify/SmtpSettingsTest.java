@@ -48,8 +48,8 @@ class SmtpSettingsTest {
         verify(store,times(1)).smtpSnapshot();assertTrue(transports.stream().allMatch(current::equals));assertEquals(text,String.join("",texts));
     }
     @Test void missingLegacyConfigurationFailsSafelyButNoneDoesNotReadSettings() {
-        var store=mock(SettingsService.class);
-        var service=new NotificationService(new ObjectMapper(),store);
+        var store=mock(SettingsService.class);when(store.outbound()).thenReturn(dev.prreview.outbound.OutboundGuard.UNRESTRICTED);
+        var service=new NotificationService(new ObjectMapper(),store);clearInvocations(store);
         service.send(new NotificationSettings(NotificationSettings.Method.NONE,""),"subject","body");verifyNoInteractions(store);
         var error=assertThrows(NotificationException.class,()->service.send(new NotificationSettings(NotificationSettings.Method.EMAIL,"a@example.com"),"subject","body"));
         assertEquals("邮件通知配置不完整",error.getMessage());

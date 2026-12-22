@@ -3,6 +3,7 @@ package dev.prreview.admin;
 import dev.prreview.agent.RuleWorkspace;
 import dev.prreview.finding.FindingFilter;
 import dev.prreview.review.Archive;
+import dev.prreview.space.SpaceRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -11,23 +12,26 @@ import org.springframework.web.bind.annotation.*;
 import java.io.IOException;
 import java.nio.file.NoSuchFileException;
 import java.util.*;
+import java.util.function.Supplier;
 
 @RestController
 @RequestMapping("/api/admin/rules")
 public class RuleController {
     public record Input(String content, String previousContent) {}
     public record RuleView(String id, String content, int triggered, int discarded) {}
-    private final RuleWorkspace rules;
-    private final Archive archive;
+    private final Supplier<RuleWorkspace> rules;
+    private final Supplier<Archive> archive;
 
-    public RuleController(RuleWorkspace rules) { this(rules, null); }
     @Autowired
-    public RuleController(RuleWorkspace rules, Archive archive) { this.rules = rules; this.archive = archive; }
+    public RuleController(SpaceRegistry spaces) { rules = () -> spaces.current().rules(); archive = () -> spaces.current().archive(); }
+    public RuleController(RuleWorkspace rules) { this(rules, null); }
+    public RuleController(RuleWorkspace rules, Archive archive) { this.rules = () -> rules; this.archive = () -> archive; }
 
     @GetMapping
     public List<RuleView> list() throws IOException {
+        Archive archive = this.archive.get();
         Map<String, FindingFilter.RuleStat> stats = archive == null ? Map.of() : archive.ruleStats();
-        return rules.list().stream().map(r -> {
+        return rules.get().list().stream().map(r -> {
             var stat = stats.getOrDefault(r.id(), new FindingFilter.RuleStat(0, 0));
             return new RuleView(r.id(), r.content(), stat.triggered(), stat.discarded());
         }).toList();
@@ -35,23 +39,24 @@ public class RuleController {
 
     @GetMapping("/stats")
     public Map<String, FindingFilter.RuleStat> stats() throws IOException {
+        Archive archive = this.archive.get();
         return archive == null ? Map.of() : archive.ruleStats();
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public RuleWorkspace.Rule create(@RequestBody Input input) throws IOException {
-        return rules.create(input.content());
+        return rules.get().create(input.content());
     }
 
     @PutMapping("/{id}")
     public RuleWorkspace.Rule update(@PathVariable String id, @RequestBody Input input) throws IOException {
-        return rules.update(id, input.previousContent(), input.content());
+        return rules.get().update(id, input.previousContent(), input.content());
     }
 
     @DeleteMapping("/{id}")
     public ProbeResult delete(@PathVariable String id, @RequestBody Input input) throws IOException {
-        rules.delete(id, input.previousContent());
+        rules.get().delete(id, input.previousContent());
         return ProbeResult.success("规则已删除。");
     }
 

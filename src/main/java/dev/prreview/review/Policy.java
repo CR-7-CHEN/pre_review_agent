@@ -11,6 +11,7 @@ public class Policy {
     public final boolean forks;
     public final int concurrency, windowSeconds, perWindow, files, lines, chars, grepLimit,
         comments, rounds, seconds, publishGraceSeconds, modelConcurrency, deliveriesDays, closedDays, recordsDays;
+    @org.springframework.beans.factory.annotation.Autowired
     public Policy(Environment e) {
         data=Path.of(e.getProperty("APP_DATA_DIR","./data")).toAbsolutePath().normalize();
         forks=e.getProperty("REVIEW_FORKS",Boolean.class,false);
@@ -24,6 +25,14 @@ public class Policy {
         deliveriesDays=integer(e,"REVIEW_DELIVERY_DAYS",7,1); closedDays=integer(e,"REVIEW_CLOSED_DAYS",30,1);
         recordsDays=integer(e,"REVIEW_RECORD_DAYS",90,1);
     }
+    private Policy(Policy base,Path data) {
+        this.data=data.toAbsolutePath().normalize();forks=base.forks;
+        concurrency=base.concurrency;windowSeconds=base.windowSeconds;perWindow=base.perWindow;files=base.files;
+        lines=base.lines;chars=base.chars;grepLimit=base.grepLimit;comments=base.comments;rounds=base.rounds;seconds=base.seconds;
+        publishGraceSeconds=base.publishGraceSeconds;modelConcurrency=base.modelConcurrency;
+        deliveriesDays=base.deliveriesDays;closedDays=base.closedDays;recordsDays=base.recordsDays;
+    }
+    public Policy withData(Path data) { return new Policy(this,data); }
     private static int integer(Environment e,String key,int def,int min) {
         int v=e.getProperty(key,Integer.class,def); if(v<min)throw new IllegalArgumentException(key+" 超出范围");return v;
     }

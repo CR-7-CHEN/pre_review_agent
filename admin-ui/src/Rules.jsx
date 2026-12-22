@@ -23,7 +23,7 @@ function ruleTitle(id, content) {
     .replace(new RegExp('^' + id + '(?:\\s*[·:：-]\\s*|\\s+|$)', 'i'), '');
 }
 
-export default function Rules({ api, active = true, onDirtyChange }) {
+export default function Rules({ api, active = true, readOnly = false, onDirtyChange }) {
   const [rules, setRules] = useState(null);
   const [selected, setSelected] = useState('');
   const [newContent, setNewContent] = useState('');
@@ -235,17 +235,19 @@ export default function Rules({ api, active = true, onDirtyChange }) {
       }
       extra={
         <>
-          <Button
-            type="primary"
-            disabled={!!busy || atLimit || rules === null}
-            onClick={() => {
-              setCreating(true);
-              setSelected('');
-              setNote(null);
-            }}
-          >
-            新增规则
-          </Button>
+          {!readOnly && (
+            <Button
+              type="primary"
+              disabled={!!busy || atLimit || rules === null}
+              onClick={() => {
+                setCreating(true);
+                setSelected('');
+                setNote(null);
+              }}
+            >
+              新增规则
+            </Button>
+          )}
           <Button
             disabled={!!busy}
             loading={busy === 'refresh'}
@@ -328,7 +330,9 @@ export default function Rules({ api, active = true, onDirtyChange }) {
               </ul>
             ) : (
               <p className="rules-empty">
-                暂无全局规则。点击右上角「新增规则」创建，或在仓库目标分支配置专属规则。
+                {readOnly
+                  ? '团队还没有全局规则。'
+                  : '暂无全局规则。点击右上角「新增规则」创建，或在仓库目标分支配置专属规则。'}
               </p>
             )}
             {atLimit && (
@@ -355,10 +359,10 @@ export default function Rules({ api, active = true, onDirtyChange }) {
                       {selected === 'R2' &&
                         !creating &&
                         'R2 专用于凭据泄露，启用时也会按文件名报告疑似密钥文件。'}
-                      切换其他规则会自动保留当前草稿。
+                      {readOnly ? '规则由团队管理员维护。' : '切换其他规则会自动保留当前草稿。'}
                     </small>
                   </div>
-                  {!creating && entry && (
+                  {!readOnly && !creating && entry && (
                     <Button
                       danger
                       size="small"
@@ -379,6 +383,7 @@ export default function Rules({ api, active = true, onDirtyChange }) {
                     rows={16}
                     maxLength={maxLength}
                     disabled={!!busy}
+                    readOnly={readOnly}
                     spellCheck={false}
                     placeholder={
                       creating
@@ -399,7 +404,7 @@ export default function Rules({ api, active = true, onDirtyChange }) {
                     {maxLength} 字符
                   </small>
                 </div>
-                <div className="actions">
+                <div className="actions" hidden={readOnly}>
                   <Button
                     type="primary"
                     htmlType="submit"
@@ -454,7 +459,7 @@ export default function Rules({ api, active = true, onDirtyChange }) {
               </form>
             ) : (
               <div className="rules-placeholder">
-                <p className="sub">在左侧选择一条规则进行编辑，或点击「新增规则」。</p>
+                <p className="sub">{readOnly ? '在左侧选择一条规则查看。' : '在左侧选择一条规则进行编辑，或点击「新增规则」。'}</p>
                 <Note value={note} />
               </div>
             )}

@@ -4,32 +4,66 @@ import com.fasterxml.jackson.databind.*;
 import dev.prreview.admin.SettingsService;
 import dev.prreview.platform.Platform;
 import dev.prreview.review.*;
+import dev.prreview.space.Space;
+import dev.prreview.space.SpaceRegistry;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 
 @RestController
 public class WebhookController {
+    @FunctionalInterface private interface Enqueue { void accept(String delivery, Pull pull, boolean closed, boolean retargeted) throws IOException; }
+
     private final Policy policy;
-    private final SettingsService settings;
+    private final SettingsService firstSettings;
     private final JobQueue queue;
     private final ObjectMapper mapper;
+    private final SpaceRegistry spaces;
 
-    public WebhookController(Policy policy, SettingsService settings, JobQueue queue, ObjectMapper mapper) {
+    @Autowired
+    public WebhookController(Policy policy, SettingsService settings, JobQueue queue, ObjectMapper mapper, SpaceRegistry spaces) {
         this.policy = policy;
-        this.settings = settings;
+        this.firstSettings = settings;
         this.queue = queue;
         this.mapper = mapper;
+        this.spaces = spaces;
+    }
+
+    public WebhookController(Policy policy, SettingsService settings, JobQueue queue, ObjectMapper mapper) {
+        this(policy, settings, queue, mapper, null);
     }
 
     @PostMapping("/webhook/github")
     public ResponseEntity<Map<String, String>> receive(HttpServletRequest request) throws Exception {
+        return receive(request, firstSettings, queue::enqueue);
+    }
+
+    @PostMapping("/webhook/gitlab")
+    public ResponseEntity<Map<String, String>> receiveGitlab(HttpServletRequest request) throws Exception {
+        return receiveGitlab(request, firstSettings, queue::enqueue);
+    }
+
+    /** 每个空间自己的地址：标识只用来定位空间，是否可信仍由该空间的密钥决定。 */
+    @PostMapping("/webhook/{platform:github|gitlab}/{key}")
+    public ResponseEntity<Map<String, String>> receiveForSpace(@PathVariable String platform, @PathVariable String key,
+                                                               HttpServletRequest request) throws Exception {
+        var space = spaces == null ? Optional.<Space>empty() : spaces.activeByWebhookKey(key);
+        if (space.isEmpty()) return response(404, "not_found");
+        int id = space.get().id();
+        SettingsService settings = space.get().settings();
+        Enqueue enqueue = (delivery, pull, closed, retargeted) -> queue.enqueue(id, delivery, pull, closed, retargeted);
+        return "gitlab".equals(platform) ? receiveGitlab(request, settings, enqueue) : receive(request, settings, enqueue);
+    }
+
+    private ResponseEntity<Map<String, String>> receive(HttpServletRequest request, SettingsService settings, Enqueue enqueue) throws Exception {
         byte[] body = request.getInputStream().readNBytes(2 * 1024 * 1024 + 1);
         if (body.length > 2 * 1024 * 1024) return response(413, "too_large");
         String secret = settings.webhookSecret();
@@ -59,12 +93,11 @@ public class WebhookController {
         Pull pull;
         try { pull = new Pull(Platform.GITHUB, repo, event.path("number").asInt(), pr.path("head").path("sha").asText()); }
         catch (IllegalArgumentException e) { return response(400, "invalid_pr"); }
-        queue.enqueue(delivery, pull, closed, retargeted);
+        enqueue.accept(delivery, pull, closed, retargeted);
         return response(202, "accepted");
     }
 
-    @PostMapping("/webhook/gitlab")
-    public ResponseEntity<Map<String, String>> receiveGitlab(HttpServletRequest request) throws Exception {
+    private ResponseEntity<Map<String, String>> receiveGitlab(HttpServletRequest request, SettingsService settings, Enqueue enqueue) throws Exception {
         byte[] body = request.getInputStream().readNBytes(2 * 1024 * 1024 + 1);
         if (body.length > 2 * 1024 * 1024) return response(413, "too_large");
         var connection=settings.gitlabConnection();
@@ -102,7 +135,7 @@ public class WebhookController {
             return response(400, "invalid_mr");
         }
         boolean retargeted="update".equals(action) && event.path("changes").has("target_branch");
-        queue.enqueue("gl:" + mr.instanceId() + ":" + delivery, mr, closed, retargeted);
+        enqueue.accept("gl:" + mr.instanceId() + ":" + delivery, mr, closed, retargeted);
         return response(202, "accepted");
     }
 

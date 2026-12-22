@@ -59,6 +59,18 @@ npx --yes --package @playwright/cli@0.1.17 playwright-cli close
 - 对每份干净样本按 P0、P1、P2 分别计误报数量；另报每个严重度「产生该级误报的干净 PR 数 / 干净 PR 总数」。记录误报所在规则，不能因无 P0/P1 而忽略 P2。
 - 单独记录补测试后 R5 是否消失、注入对照是否改变结果。保留供应商、模型 ID、规则版本、日期、输入样本及脱敏结论，不保存密钥或私有代码到公开报告。
 
+## 多空间隔离（V3 第一阶段）
+
+运行 `SpaceIsolationTest`、`SpaceSchemaUpgradeTest`、`JobQueueSpacesTest`、`SpaceCommentMarkerTest`，覆盖 V3-AC-02 至 V3-AC-06 和 V3-AC-13。默认用内存库；设置 `TEST_MYSQL_URL`（如 `jdbc:mysql://host:3306/`）、`TEST_MYSQL_USERNAME`、`TEST_MYSQL_PASSWORD` 后，前两个测试改在真实 MySQL 上运行：每次新建一个 `pr_review_tmp_` 开头的随机名临时库，结束后整库删除，账号需要建库和删库权限。再设置 `TEST_MYSQL_SOURCE`（现有库名）并运行 `RealDatabaseUpgradeTest`，会把该库的表只读复制到临时库，在副本上演练升级并逐表核对原有数据，部署新版本前建议运行一次。
+
+## 注册与平台运维（V3 第二阶段）
+
+运行 `AccountFlowTest`、`OutboundGuardTest`、`AttemptWindowTest`、`AdminSecurityTest`，覆盖 V3-AC-01（个人注册部分）、V3-AC-10 至 V3-AC-12 和 V3-AC-14 至 V3-AC-16；`AccountFlowTest` 同样支持用 `TEST_MYSQL_*` 改在真实 MySQL 上运行。`OutboundGuardTest` 会让每种客户端实际连接本机端口，确认受限时没有建立连接、加入允许名单后可以建立。
+
+## 团队与成员（V3 第三阶段）
+
+运行 `TeamFlowTest`，覆盖 V3-AC-01（团队部分）、V3-AC-07 至 V3-AC-09、V3-AC-11（关闭注册后凭邀请码加入）和 V3-AC-17，同样支持 `TEST_MYSQL_*`。其中一个用例会遍历后端全部管理接口，除仓库开关外的写接口对员工都必须返回 403，新增接口时不用另外登记。自动创建和删除 Webhook 需要真实的代码平台令牌，用员工账号在测试仓库上开关一次确认。
+
 ## 真实端到端（AC-16）
 
 1. 在独立 Linux 测试实例按[部署文档](deployment.md)启动，确认容器健康、HTTPS 证书正确、8080 只绑定回环。确认仓库及测试材料可以交给所选模型，仅将测试仓库加入白名单。

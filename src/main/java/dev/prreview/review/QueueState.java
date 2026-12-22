@@ -26,6 +26,9 @@ public class QueueState {
             if (!pull.equals(slot.running) || slot.cancelled) slot.pending = pull;
         }
     }
+    public void cancelAll() {
+        for (Slot slot : slots.values()) { slot.pending=null; if (slot.running!=null) slot.cancelled=true; }
+    }
     public Pull claim(long now,int max,long window) {
         for (Slot slot : slots.values()) {
             if (slot.pending == null || slot.running != null) continue;

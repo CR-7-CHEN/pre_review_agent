@@ -22,7 +22,7 @@ class AdminSecurityTest {
     }
     @Autowired MockMvc mvc;
     @Autowired LoginThrottle throttle;
-    @BeforeEach void reset() { throttle.success(); }
+    @BeforeEach void reset() { throttle.reset(); }
     @Test void rejectsHttpAndAnonymousApiAccess() throws Exception {
         mvc.perform(get("/api/auth/session")).andExpect(status().isUpgradeRequired());
         mvc.perform(get("/api/auth/session").header("X-Forwarded-Proto","https")).andExpect(status().isUpgradeRequired());

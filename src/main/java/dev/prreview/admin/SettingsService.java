@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.prreview.notify.NotificationSettings;
 import dev.prreview.notify.SmtpSettings;
 import dev.prreview.notify.WebhookNotificationSettings;
+import dev.prreview.outbound.OutboundGuard;
 import dev.prreview.platform.Platform;
 import dev.prreview.review.Pull;
 import dev.prreview.storage.DatabaseStore;
@@ -27,6 +28,7 @@ public class SettingsService {
     private final ObjectMapper mapper;
     private final DatabaseStore db;
     private final String envToken, envSecret, envGitlabUrl, envGitlabToken, envGitlabSecret;
+    private final OutboundGuard outbound;
     private Stored stored;
     private static final int MAX_REPOSITORIES=100;
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}");
@@ -51,7 +53,15 @@ public class SettingsService {
     }
     public SettingsService(Path directory,String key,JsonStore store,ObjectMapper mapper,DatabaseStore db,
                            String envToken,String envSecret,String envGitlabUrl,String envGitlabToken,String envGitlabSecret) {
-        this.file=directory.resolve("settings.json"); this.store=store; this.mapper=mapper; this.db=db; this.cipher=new SecretCipher(key);
+        this(directory,new SecretCipher(key),store,mapper,db,OutboundGuard.UNRESTRICTED,envToken,envSecret,envGitlabUrl,envGitlabToken,envGitlabSecret);
+    }
+    /** 首个空间以外的空间：环境变量里的令牌只属于部署者，这里不做任何回退；填写的地址受 outbound 限制。 */
+    public static SettingsService forSpace(Path directory,SecretCipher cipher,ObjectMapper mapper,DatabaseStore db,OutboundGuard outbound) {
+        return new SettingsService(directory,cipher,new JsonStore(mapper),mapper,db,outbound,"","",DEFAULT_GITLAB_URL,"","");
+    }
+    private SettingsService(Path directory,SecretCipher cipher,JsonStore store,ObjectMapper mapper,DatabaseStore db,OutboundGuard outbound,
+                            String envToken,String envSecret,String envGitlabUrl,String envGitlabToken,String envGitlabSecret) {
+        this.file=directory.resolve("settings.json"); this.store=store; this.mapper=mapper; this.db=db; this.cipher=cipher; this.outbound=outbound;
         this.envToken=envToken==null?"":envToken.trim(); this.envSecret=blank(envSecret)?"":envSecret;
         this.envGitlabUrl=validGitlabUrl(envGitlabUrl);
         this.envGitlabToken=envGitlabToken==null?"":envGitlabToken.trim();
@@ -65,6 +75,11 @@ public class SettingsService {
         cipher.decrypt(stored.gitlabWebhookSecret,"gitlab-secret");
         if(stored.smtp!=null)cipher.decrypt(stored.smtp.password(),"smtp-password");
         if(stored.webhookNotification!=null)cipher.decrypt(stored.webhookNotification.secret(),"webhook-notify-secret");
+    }
+    /** 本空间访问用户所填地址时要遵守的限制。 */
+    public OutboundGuard outbound() { return outbound; }
+    private void requireReachable(String host) {
+        if(!outbound.permits(host)) throw invalid("该地址指向本机或内网，不能使用。需要访问内网服务时，请联系部署者加入允许名单");
     }
     private Stored loadInitialStored() throws IOException {
         if(db!=null) {
@@ -89,6 +104,7 @@ public class SettingsService {
         URI uri=uri(url);
         if(!"https".equals(uri.getScheme()) || uri.getHost()==null || uri.getUserInfo()!=null || uri.getQuery()!=null || uri.getFragment()!=null)
             throw invalid("模型地址必须为不含凭据、查询参数或片段的 HTTPS 地址");
+        requireReachable(uri.getHost());
         String model=required(input.modelId(),"请填写模型 ID");
         if(model.length()>200 || model.contains("\n") || model.contains("\r")) throw invalid("模型 ID 格式错误");
         String key=blank(input.apiKey())?cipher.decrypt(stored.apiKey,"model-key"):input.apiKey().trim();
@@ -178,6 +194,7 @@ public class SettingsService {
         String token=input==null||blank(input.token())?(switched?"":gitlabToken()):input.token().trim();
         if(token.isBlank() || (switched && token.equals(gitlabToken())))throw invalid(switched?"更换 GitLab 实例时，请填写新实例的令牌":"请先填写 GitLab 令牌");
         validateToken(token,"GitLab 令牌");
+        requireReachable(uri(url).getHost());
         return new GitlabConnection(url,token,"");
     }
     public synchronized String ensureGitlabWebhookSecret() {
@@ -203,6 +220,7 @@ public class SettingsService {
                 token.equals(gitlabToken()) || secret.equals(gitlabWebhookSecret())))
             throw invalid("更换 GitLab 实例时，请填写该实例的新令牌和新 Webhook Secret");
         if(token!=null)validateToken(token,"GitLab 令牌");
+        requireReachable(uri(url).getHost());
         if(secret!=null)validateSecret(secret);
         String nextSecret=secret!=null?cipher.encrypt(secret,"gitlab-secret")
             :(token!=null&&gitlabWebhookSecret().isEmpty()?cipher.encrypt(randomHexSecret(),"gitlab-secret"):stored.gitlabWebhookSecret);
@@ -294,6 +312,7 @@ public class SettingsService {
         String url="";
         if(!rawUrl.isEmpty()) {
             url=validWebhookUrl(rawUrl);
+            requireReachable(uri(url).getHost());
         } else if(mustValidate) {
             throw invalid("请填写 Webhook 接收地址");
         }
@@ -353,7 +372,7 @@ public class SettingsService {
         Set<String> names=new LinkedHashSet<>(stored.repositories==null?List.of():stored.repositories);
         if(names.remove(canonical)) {
             persist(new Stored(stored.baseUrl,stored.modelId,stored.apiKey,stored.method,stored.recipient,stored.smtp,List.copyOf(names),
-                stored.githubToken,stored.webhookSecret,stored.gitlabUrl,stored.gitlabToken,stored.gitlabWebhookSecret));
+                stored.githubToken,stored.webhookSecret,stored.gitlabUrl,stored.gitlabToken,stored.gitlabWebhookSecret,stored.webhookNotification));
         }
         return repositoriesView();
     }
@@ -393,6 +412,7 @@ public class SettingsService {
         if(host.length()>253||endpoint.getHost()==null||endpoint.getUserInfo()!=null||endpoint.getPort()!=-1||
             !endpoint.getPath().isEmpty()||endpoint.getQuery()!=null||endpoint.getFragment()!=null)
             throw invalid("SMTP 服务器格式错误，请只填写主机名或 IP 地址");
+        requireReachable(endpoint.getHost());
         if(input.port()==null||input.port()<1||input.port()>65535)throw invalid("SMTP 端口必须在 1 到 65535 之间");
         String from=required(input.from(),"请填写发件邮箱");mailbox(from,"发件邮箱格式错误");
         String username=input.username()==null?"":input.username().trim();

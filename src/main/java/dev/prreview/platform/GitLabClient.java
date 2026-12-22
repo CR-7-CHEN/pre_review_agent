@@ -2,7 +2,7 @@ package dev.prreview.platform;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.prreview.admin.BoundedHttp;
+import dev.prreview.admin.HttpSender;
 import dev.prreview.admin.SettingsService;
 import dev.prreview.finding.DiffLines;
 import dev.prreview.finding.LineFinding;
@@ -26,8 +26,12 @@ import java.util.regex.Pattern;
 public class GitLabClient implements PlatformClient {
     private static final int PAGE_SIZE = 100;
     private static final int MAX_CACHED_REFS = 512;
-    private static final Pattern SUMMARY = Pattern.compile("^<!-- pr-review-agent:(summary) -->");
-    private static final Pattern INLINE = Pattern.compile("^<!-- pr-review-agent:([a-f0-9]{64}) -->");
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(15))
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .build();
+    private final String tag;
+    private final Pattern summaryMarker, inlineMarker;
 
     private record DiffRefs(String baseSha, String startSha) {}
     private record DiffEntry(String oldPath, String newPath, String diff, boolean newFile, boolean renamedFile) {}
@@ -37,6 +41,7 @@ public class GitLabClient implements PlatformClient {
 
     private final ObjectMapper mapper;
     private final Supplier<SettingsService.GitlabConnection> connections;
+    private final HttpSender http;
     private volatile Identity identity;
     private final Map<String, DiffRefs> cachedRefs = Collections.synchronizedMap(
         new LinkedHashMap<>(64, 0.75f, true) {
@@ -52,23 +57,31 @@ public class GitLabClient implements PlatformClient {
             }
         }
     );
-    private final HttpClient http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NEVER)
-        .build();
 
     @Autowired
     public GitLabClient(ObjectMapper mapper, SettingsService settings) {
-        this(mapper, settings::gitlabConnection);
+        this(mapper, settings::gitlabConnection, 1);
+    }
+
+    public static GitLabClient forSpace(ObjectMapper mapper, SettingsService settings, int spaceId) {
+        return new GitLabClient(mapper, settings::gitlabConnection, spaceId, HttpSender.of(settings.outbound(), HTTP));
     }
 
     public GitLabClient(ObjectMapper mapper, String token, URI gitlabOrigin) {
-        this(mapper, () -> new SettingsService.GitlabConnection(gitlabOrigin.toString(),token,""));
+        this(mapper, () -> new SettingsService.GitlabConnection(gitlabOrigin.toString(),token,""), 1);
     }
 
-    private GitLabClient(ObjectMapper mapper, Supplier<SettingsService.GitlabConnection> connections) {
+    GitLabClient(ObjectMapper mapper, Supplier<SettingsService.GitlabConnection> connections, int spaceId) {
+        this(mapper, connections, spaceId, HttpSender.of(HTTP));
+    }
+
+    private GitLabClient(ObjectMapper mapper, Supplier<SettingsService.GitlabConnection> connections, int spaceId, HttpSender http) {
+        this.http = http;
         this.mapper = mapper;
         this.connections = connections;
+        this.tag = PlatformClient.spaceTag(spaceId);
+        this.summaryMarker = PlatformClient.summaryMarker(tag);
+        this.inlineMarker = PlatformClient.inlineMarker(tag);
     }
 
     private SettingsService.GitlabConnection connection(Pull pull) {
@@ -91,7 +104,7 @@ public class GitLabClient implements PlatformClient {
             ? HttpRequest.BodyPublishers.noBody()
             : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
         if (body != null) b.header("Content-Type", "application/json");
-        return BoundedHttp.send(http, b.build(), 4 * 1024 * 1024);
+        return http.send(b.build(), 4 * 1024 * 1024);
     }
 
     private JsonNode call(URI root, String token, String method, String path, Object body) throws Exception {
@@ -190,12 +203,12 @@ public class GitLabClient implements PlatformClient {
             for (JsonNode item : items) {
                 if (!self.equalsIgnoreCase(item.path("author").path("username").asText())) continue;
                 String body = item.path("body").asText("");
-                Matcher summaryMatcher = SUMMARY.matcher(body);
+                Matcher summaryMatcher = summaryMarker.matcher(body);
                 if (summaryMatcher.find()) {
                     found.putIfAbsent(summaryMatcher.group(1), positiveId(item));
                     continue;
                 }
-                Matcher inlineMatcher = INLINE.matcher(body);
+                Matcher inlineMatcher = inlineMarker.matcher(body);
                 if (inlineMatcher.find()) {
                     found.putIfAbsent(inlineMatcher.group(1), positiveId(item));
                 }
@@ -264,7 +277,7 @@ public class GitLabClient implements PlatformClient {
         } else {
             resolvedOldLine = oldLine;
         }
-        String body = PlatformClient.inlineComment(f, key);
+        String body = PlatformClient.inlineComment(f, tag + key);
         Map<String, Object> position = new LinkedHashMap<>();
         position.put("position_type", "text");
         position.put("base_sha", refs.baseSha());
@@ -284,7 +297,7 @@ public class GitLabClient implements PlatformClient {
         var connection=connection(p);
         URI root = apiRoot(connection);
         String token = connection.token();
-        String body = "<!-- pr-review-agent:summary -->\n" + text;
+        String body = "<!-- pr-review-agent:" + tag + "summary -->\n" + text;
         var payload = Map.of("body", body);
         String notesEndpoint = mrBase(p) + "/notes";
         if (id != null) {

@@ -1,5 +1,6 @@
 package dev.prreview.notify;
 
+import dev.prreview.outbound.OutboundGuard;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -40,8 +41,10 @@ public class WebhookNotificationSender {
     private final long initialBackoffMs;
     private final Sleeper sleeper;
 
-    public WebhookNotificationSender() {
-        this(defaultClientBuilder().build(), Clock.systemUTC(),
+    public WebhookNotificationSender() { this(OutboundGuard.UNRESTRICTED); }
+
+    public WebhookNotificationSender(OutboundGuard outbound) {
+        this(outbound.apply(defaultClientBuilder()).build(), Clock.systemUTC(),
             () -> "msg_" + UUID.randomUUID().toString().replace("-", ""),
             DEFAULT_REQUEST_TIMEOUT, DEFAULT_MAX_ATTEMPTS, DEFAULT_INITIAL_BACKOFF_MS, Thread::sleep);
     }

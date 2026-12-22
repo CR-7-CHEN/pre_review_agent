@@ -1447,6 +1447,89 @@ legend {
   margin-bottom: 20px;
 }
 
+.login-switch {
+  margin-top: 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.login-switch .ant-btn {
+  padding: 0 2px;
+}
+
+.register-types.ant-radio-group {
+  display: flex;
+  margin-bottom: 20px;
+}
+
+.register-types .ant-radio-button-wrapper {
+  flex: 1;
+  text-align: center;
+  padding-inline: 4px;
+}
+
+.invite-copy {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.invite-copy > span:nth-child(3) {
+  margin-top: 10px;
+}
+
+.platform-tip {
+  margin-top: 12px;
+}
+
+.repo-change {
+  color: var(--muted);
+}
+
+.register-notice {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.forced-password {
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 48px 20px;
+}
+
+.account-button {
+  border: 0;
+  cursor: pointer;
+}
+
+.account-button:hover {
+  color: var(--text);
+}
+
+.account-tip {
+  margin-bottom: 16px;
+}
+
+.account-warning {
+  margin-bottom: 16px;
+  color: var(--danger);
+  line-height: 1.7;
+}
+
+.temporary-password {
+  font-size: 18px;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .ant-empty-description {
   max-width: 440px;
   margin: auto !important;
